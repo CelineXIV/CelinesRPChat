@@ -1,3 +1,4 @@
+using System;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
@@ -53,7 +54,7 @@ internal sealed class SettingsWindow : Window
         SizeConstraints = new WindowSizeConstraints
         {
             MinimumSize = new Vector2(520, 340),
-            MaximumSize = new Vector2(float.MaxValue, float.MaxValue),
+            MaximumSize = new Vector2(10000f, 10000f),
         };
 
         generalPage = new GeneralPage(plugin);
@@ -74,8 +75,15 @@ internal sealed class SettingsWindow : Window
 
     private int c4tColorsPushed;
 
+    private bool forceSize;
+
     public override void PreDraw()
     {
+        if (forceSize)
+        {
+            SizeCondition = ImGuiCond.Always;
+        }
+
         c4tColorsPushed = C4tTheme.PushColors(plugin.Configuration);
     }
 
@@ -95,6 +103,15 @@ internal sealed class SettingsWindow : Window
     public override void Draw()
     {
         C4tTheme.DrawDecorations(plugin.Configuration, 1f);
+        if (forceSize)
+        {
+            forceSize = false;
+            SizeCondition = ImGuiCond.FirstUseEver;
+        }
+        else if (ImGui.GetWindowSize().X < 400f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale)
+        {
+            forceSize = true;
+        }
 
         using var style = ImRaii.PushStyle(ImGuiStyleVar.WindowRounding, 0f)
             .Push(ImGuiStyleVar.FrameRounding, 4f)
@@ -104,7 +121,7 @@ internal sealed class SettingsWindow : Window
             .Push(ImGuiStyleVar.ScrollbarRounding, 6f)
             .Push(ImGuiStyleVar.GrabRounding, 4f);
 
-        using (ImRaii.Child("##settingsNav", new Vector2(140, 0), true))
+        using (ImRaii.Child("##settingsNav", new Vector2(NavWidth(), 0), true))
         {
             DrawNavEntry(Loc.T("Nav.General"), FontAwesomeIcon.SlidersH, SettingsPage.General);
             DrawNavEntry(Loc.T("Nav.Sounds"), FontAwesomeIcon.VolumeUp, SettingsPage.Sounds);
@@ -175,6 +192,31 @@ internal sealed class SettingsWindow : Window
         }
 
         backupPage.DrawDialogs();
+    }
+
+    private static readonly string[] NavKeys =
+    {
+        "Nav.General", "Nav.Sounds", "Nav.Mentions", "Nav.Filter", "Nav.Colors", "Nav.Tabs", "Nav.Rp", "Nav.Display",
+        "Nav.Fonts", "Nav.FileLog", "Nav.WhisperContacts", "Nav.WebClient", "Nav.Backup", "Nav.Info",
+    };
+
+    private static float NavWidth()
+    {
+        var widest = 0f;
+        foreach (var key in NavKeys)
+        {
+            widest = MathF.Max(widest, ImGui.CalcTextSize(Loc.T(key)).X);
+        }
+
+        float icon;
+        using (ImRaii.PushFont(UiBuilder.IconFont))
+        {
+            icon = ImGui.CalcTextSize(FontAwesomeIcon.UserEdit.ToIconString()).X;
+        }
+
+        var style = ImGui.GetStyle();
+        var needed = 10f + icon + 8f + widest + 12f + (style.WindowPadding.X * 2f) + style.ScrollbarSize;
+        return MathF.Max(140f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale, needed);
     }
 
     private void DrawNavEntry(string label, FontAwesomeIcon icon, SettingsPage page)
