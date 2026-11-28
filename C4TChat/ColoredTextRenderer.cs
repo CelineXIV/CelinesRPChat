@@ -20,6 +20,8 @@ internal static class ColoredTextRenderer
         public LinkTarget(Payload payload) => Payload = payload;
 
         public LinkTarget(string url) => Url = url;
+
+        public Services.LinkRisk Risk => Url != null ? Services.LinkSafety.Risk(Url) : Services.LinkRisk.None;
     }
 
     private static readonly char[] UrlTrailingPunctuation = { '.', ',', ')', ']', '!', '?', ':', ';' };
@@ -215,8 +217,16 @@ internal static class ColoredTextRenderer
         return new Vector4(r / 255f, g / 255f, b / 255f, a / 255f);
     }
 
+    internal static readonly Vector4 LinkDangerColor = new(1f, 0.32f, 0.32f, 1f);
+    internal static readonly Vector4 LinkCautionColor = new(1f, 0.68f, 0.25f, 1f);
+
     internal static Vector4 ResolveColor(Vector4? foreground, LinkTarget? link, TextSegmentKind kind, Vector4 defaultColor, Vector4 emoteColor, Vector4 oocColor, Vector4 mentionColor, Vector4 linkColor)
     {
+        if (link?.Risk is { } risk && risk != Services.LinkRisk.None)
+        {
+            return risk == Services.LinkRisk.Danger ? LinkDangerColor : LinkCautionColor;
+        }
+
         return foreground ?? (link != null
             ? linkColor
             : kind switch
@@ -408,6 +418,10 @@ internal static class ColoredTextRenderer
 
         ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
         onLinkHovered?.Invoke(link);
+        if (link.Url != null && Services.LinkSafety.Assess(link.Url) is { Risk: not Services.LinkRisk.None } assessment)
+        {
+            ImGui.SetTooltip((assessment.Risk == Services.LinkRisk.Danger ? Loc.T("LinkSafety.DangerTitle") : Loc.T("LinkSafety.CautionTitle")) + "\n" + Loc.T(assessment.Reason));
+        }
 
         var rectMin = ImGui.GetItemRectMin();
         var rectMax = ImGui.GetItemRectMax();

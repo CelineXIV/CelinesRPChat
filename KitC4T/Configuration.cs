@@ -1,0 +1,453 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+using Dalamud.Configuration;
+
+namespace KitC4T;
+
+[Serializable]
+public class MacroCommandEntry
+{
+    public string Text { get; set; } = string.Empty;
+}
+
+[Serializable]
+public class MacroSequence
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    public string Name { get; set; } = "Neues Makro";
+
+    public List<MacroCommandEntry> Commands { get; set; } = new();
+
+    public bool RunOnLogin { get; set; }
+
+    public bool ShowInQuickBar { get; set; }
+
+    public int? DelayOverrideMs { get; set; }
+}
+
+[Serializable]
+public class GroupPoseCountdownTrigger
+{
+    public string Codeword { get; set; } = string.Empty;
+    public string Command { get; set; } = string.Empty;
+
+    public int DelayMs { get; set; }
+
+    public bool Enabled { get; set; } = true;
+
+    public bool WholeWord { get; set; }
+}
+
+[Serializable]
+public class HousingFilterPreset
+{
+    public string Name { get; set; } = string.Empty;
+
+    public List<string> Districts { get; set; } = new();
+
+    public List<KitC4T.Services.HousingTracker.HouseSize> Sizes { get; set; } = new();
+
+    public bool Fc { get; set; }
+
+    public bool Private { get; set; }
+
+    public int Cycle { get; set; }
+
+    public int Sort { get; set; }
+
+    public HousingFilterPreset Copy(string? name = null) => new()
+    {
+        Name = name ?? Name,
+        Districts = new List<string>(Districts),
+        Sizes = new List<KitC4T.Services.HousingTracker.HouseSize>(Sizes),
+        Fc = Fc,
+        Private = Private,
+        Cycle = Cycle,
+        Sort = Sort,
+    };
+
+    public string Signature() => string.Join(",", Districts) + "|" + string.Join(",", Sizes) + "|" + Fc + Private + Cycle + "|" + Sort;
+}
+
+[Serializable]
+public class HousingLotteryEntry
+{
+    public string World { get; set; } = string.Empty;
+
+    public string District { get; set; } = string.Empty;
+
+    public int Ward { get; set; }
+
+    public int Plot { get; set; }
+
+    public long Price { get; set; }
+
+    public DateTime EnteredAt { get; set; } = DateTime.Now;
+
+    public DateTimeOffset? EntryPhaseEnd { get; set; }
+
+    public bool AutoDetected { get; set; }
+
+    public bool NotifiedResults { get; set; }
+
+    public bool NotifiedDeadline { get; set; }
+
+    public bool Matches(string world, string district, int ward, int plot) =>
+        string.Equals(World, world, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(District, district, StringComparison.OrdinalIgnoreCase)
+        && Ward == ward && Plot == plot;
+}
+
+[Serializable]
+public class WardrobeMod
+{
+    public string Directory { get; set; } = string.Empty;
+
+    public string Name { get; set; } = string.Empty;
+
+    public int Priority { get; set; }
+
+    public Dictionary<string, List<string>> Settings { get; set; } = new();
+}
+
+[Serializable]
+public class WardrobePiece
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    public string Name { get; set; } = string.Empty;
+
+    public byte Slot { get; set; } = 4;
+
+    public ulong ItemId { get; set; }
+
+    public byte Stain1 { get; set; }
+
+    public byte Stain2 { get; set; }
+
+    public List<WardrobeMod> Mods { get; set; } = new();
+
+    public bool IgnoreConflicts { get; set; }
+}
+
+[Serializable]
+public class CameraPreset
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    public string Name { get; set; } = "Preset";
+
+    public float MinZoom { get; set; } = 1.5f;
+
+    public float MaxZoom { get; set; } = 20f;
+
+    public float MinFoV { get; set; } = 0.69f;
+
+    public float MaxFoV { get; set; } = 0.78f;
+
+    public float MinAngle { get; set; } = -1.4835f;
+
+    public float MaxAngle { get; set; } = 0.7854f;
+}
+
+[Serializable]
+public class CameraKeySet
+{
+    public int Forward { get; set; } = 87;
+
+    public int Back { get; set; } = 83;
+
+    public int Left { get; set; } = 65;
+
+    public int Right { get; set; } = 68;
+
+    public int Up { get; set; } = 32;
+
+    public int Down { get; set; } = 17;
+
+    public int Fast { get; set; } = 16;
+
+    public int Slow { get; set; } = 18;
+
+    public int Exit { get; set; } = 27;
+}
+
+public enum QuickBarMode
+{
+    Dropdown,
+
+    Buttons,
+}
+
+public enum MarketScope
+{
+    World,
+
+    DataCenter,
+
+    Region,
+}
+
+public enum KitDesign
+{
+    Standard,
+
+    C4T,
+
+    C4TPurple,
+}
+
+public class Configuration : IPluginConfiguration
+{
+    public KitDesign Design { get; set; } = KitDesign.C4TPurple;
+
+    public bool ShowWatermark { get; set; } = true;
+
+    public int Version { get; set; } = 1;
+
+    public List<MacroSequence> Macros { get; set; } = new();
+
+    public int DelayMs { get; set; } = 600;
+
+    public float ToolkitNavWidth { get; set; } = 180f;
+
+    public bool MuteOrchestrion { get; set; }
+
+    public bool ShowPreviewInPenumbra { get; set; }
+
+    public bool QuickBarEnabled { get; set; }
+
+    public string? QuickBarSelectedMacroName { get; set; }
+
+    public Guid? QuickBarSelectedMacroId { get; set; }
+
+    public QuickBarMode QuickBarMode { get; set; } = QuickBarMode.Dropdown;
+
+    public bool QuickBarVertical { get; set; }
+
+    public float QuickBarScale { get; set; } = 1.2f;
+
+    public float QuickBarOpacity { get; set; } = 0.56f;
+
+    public bool QuickBarLocked { get; set; }
+
+    public int OrchestrionDelayMs { get; set; } = 3000;
+
+    public HousingFilterPreset HousingFilter { get; set; } = new();
+
+    public List<HousingFilterPreset> HousingFilterPresets { get; set; } = new();
+
+    public bool HousingListView { get; set; }
+
+    public List<HousingLotteryEntry> HousingEntries { get; set; } = new();
+
+    public bool HousingDetectEntries { get; set; } = true;
+
+    public bool HousingEntryReminders { get; set; } = true;
+
+    public MarketScope ShoppingListScope { get; set; } = MarketScope.Region;
+
+    public int GroupPoseCooldownMs { get; set; } = 3000;
+
+    public bool SlidecastLocked { get; set; }
+
+    public bool SlidecastShowActionName { get; set; } = true;
+
+    public bool SlidecastShowTime { get; set; } = true;
+
+    public Vector4 SlidecastFillColor { get; set; } = new(0.85f, 0.65f, 0.15f, 1f);
+
+    public Vector4 SlidecastZoneColor { get; set; } = new(1f, 0.2f, 0.2f, 0.5f);
+
+    public Vector4 SlidecastBackgroundColor { get; set; } = new(0.08f, 0.08f, 0.08f, 0.85f);
+
+    public float SlidecastCursorRadius { get; set; } = 18f;
+
+    public float SlidecastCursorThickness { get; set; } = 3f;
+
+    public bool FpsPingColorCodePing { get; set; }
+
+    public int FpsPingGoodPingMs { get; set; } = 80;
+
+    public int FpsPingBadPingMs { get; set; } = 180;
+
+    public bool FpsPingVertical { get; set; }
+
+    public bool GlamourerPreviewEnabled { get; set; }
+
+    public bool GlamourerPreviewGridView { get; set; }
+
+    public List<Guid> GlamourerFavorites { get; set; } = new();
+
+    public List<Guid> GlamourerRecent { get; set; } = new();
+
+    public float GlamourerCardSize { get; set; } = 150f;
+
+    public bool GlamourerCropImages { get; set; } = true;
+
+    public bool GlamourerShowDetails { get; set; } = true;
+
+    public int GlamourerSort { get; set; }
+
+    public bool GlamourerApplyToTarget { get; set; }
+
+    public int GlamourerTab { get; set; }
+
+    public bool GlamourerShowSidebar { get; set; } = true;
+
+    public List<CameraPreset> CameraPresets { get; set; } = new();
+
+    public Guid? CameraPresetId { get; set; }
+
+    public bool CameraNoClip { get; set; }
+
+    public float FreecamSpeed { get; set; } = 10f;
+
+    public CameraKeySet CameraKeys { get; set; } = new();
+
+    public bool CameraImportOffered { get; set; }
+
+    public bool CameraEnabled { get; set; }
+
+    public bool CameraKeysUpdated { get; set; }
+
+    public bool LegacyTurnEnabled { get; set; }
+
+    public bool TargetRadarEnabled { get; set; }
+
+    public bool TargetRadarOverlayVisible { get; set; } = true;
+
+    public bool TargetRadarIncludeSoftTarget { get; set; } = true;
+
+    public bool TargetRadarClickThrough { get; set; }
+
+    public bool TargetRadarBypassCtrl { get; set; }
+
+    public bool TargetRadarBypassShift { get; set; }
+
+    public bool TargetRadarBypassAlt { get; set; } = true;
+
+    public bool TargetRadarLockPosition { get; set; }
+
+    public int TargetRadarTargetClick { get; set; } = 0;
+
+    public int TargetRadarRemoveClick { get; set; } = 2;
+
+    public int TargetRadarPlateClick { get; set; } = 3;
+
+    public int TargetRadarInspectClick { get; set; } = 3;
+
+    public int TargetRadarContextClick { get; set; } = 1;
+
+    public bool TargetRadarChatAlert { get; set; }
+
+    public int TargetRadarSoundId { get; set; } = 16;
+
+    public bool TargetRadarAlertOutsideDuty { get; set; } = true;
+
+    public bool TargetRadarAlertPvEAlly { get; set; } = true;
+
+    public bool TargetRadarAlertPvPAlly { get; set; }
+
+    public bool TargetRadarAlertPvPEnemy { get; set; } = true;
+
+    public bool TargetRadarOnlyNearby { get; set; }
+
+    public bool TargetRadarShowTheirTarget { get; set; } = true;
+
+    public int TargetRadarMaxPlayers { get; set; } = 10;
+
+    public int TargetRadarUpdateMs { get; set; } = 250;
+
+    public int TargetRadarDisplaySeconds { get; set; }
+
+    public float TargetRadarWidth { get; set; } = 180f;
+
+    public float TargetRadarHeight { get; set; } = 180f;
+
+    public float TargetRadarBackgroundOpacity { get; set; } = 0.5f;
+
+    public float TargetRadarFontSize { get; set; } = 16f;
+
+    public float TargetRadarFontScale { get; set; } = 1f;
+
+    public bool TargetRadarFontOutline { get; set; } = true;
+
+    public float TargetRadarMarkerSize { get; set; } = 3f;
+
+    public bool TargetRadarMarkerOnHoverOnly { get; set; } = true;
+
+    public Vector4 TargetRadarMarkerColour { get; set; } = new(1f, 0f, 0f, 0.8f);
+
+    public Vector4 TargetRadarTargetColour { get; set; } = new(1f, 1f, 1f, 1f);
+
+    public Vector4 TargetRadarOutlineColour { get; set; } = new(0.486f, 0.157f, 0.604f, 1f);
+
+    public Vector4 TargetRadarNoTargetColour { get; set; } = new(0.706f, 0.706f, 0.706f, 1f);
+
+    public Vector4 TargetRadarNoTargetOutlineColour { get; set; } = new(0f, 0f, 0f, 1f);
+
+    public Vector4 TargetRadarTheirTargetColour { get; set; } = new(0.608f, 0.608f, 0.608f, 1f);
+
+    public Vector4 TargetRadarTheirTargetOutlineColour { get; set; } = new(0f, 0f, 0f, 1f);
+
+    public string TargetRadarCurrentFormat { get; set; } = "[%h%:%m%]%dir% %fn% %sn%";
+
+    public string TargetRadarPreviousFormat { get; set; } = "[%h%:%m%]%dir% %fn% %sn%";
+
+    public string TargetRadarTheirTargetFormat { get; set; } = "%d% %fn% %sn%";
+
+    public float TargetRadarTheirTargetIndent { get; set; } = 30f;
+
+    public int TargetRadarDirStyle { get; set; }
+
+    public string TargetRadarDirLeft { get; set; } = string.Empty;
+
+    public string TargetRadarDirRight { get; set; } = string.Empty;
+
+    public string TargetRadarDirBoth { get; set; } = string.Empty;
+
+    public List<string> TargetRadarHidden { get; set; } = new();
+
+    public bool TargetRadarImportOffered { get; set; }
+
+    public Dictionary<string, Guid> DefaultBaseLooks { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public List<WardrobePiece> WardrobePieces { get; set; } = new();
+
+    public bool SlidecastEnabled { get; set; }
+
+    public bool SlidecastShowCastBar { get; set; } = true;
+
+    public bool SlidecastShowCursorCircle { get; set; }
+
+    public float SlidecastThresholdMs { get; set; } = 500f;
+
+    public bool AutoAcceptTradeEnabled { get; set; }
+
+    public List<string> AutoAcceptTradeWhitelist { get; set; } = new();
+
+    public bool GroupPoseCountdownEnabled { get; set; }
+
+    public List<GroupPoseCountdownTrigger> GroupPoseCountdownTriggers { get; set; } = new();
+
+    public bool FpsPingEnabled { get; set; }
+
+    public bool FpsPingShowFps { get; set; } = true;
+
+    public bool FpsPingShowPing { get; set; } = true;
+
+    public bool FpsPingPositionLocked { get; set; }
+
+    public float FpsPingScale { get; set; } = 1f;
+
+    public float FpsPingBackgroundOpacity { get; set; } = 0.85f;
+
+    public bool FpsPingColorCodeFps { get; set; }
+
+    public float FpsPingGreenThreshold { get; set; } = 60f;
+
+    public float FpsPingRedThreshold { get; set; } = 30f;
+}

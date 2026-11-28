@@ -154,7 +154,7 @@ internal sealed class ImagePreviewService : IDisposable
         foreach (Match match in UrlRegex.Matches(entry.Text))
         {
             var url = match.Value.TrimEnd('.', ',', ')', '!', '?');
-            if (IsImageUrl(url) && !found.Contains(url))
+            if (IsImageUrl(url) && !found.Contains(url) && LinkSafety.Risk(url) != LinkRisk.Danger)
             {
                 found.Add(url);
             }

@@ -69,6 +69,54 @@ internal sealed class MentionsPage
             plugin.SaveConfiguration();
         }
 
+        var banner = config.WhisperBannerEnabled;
+        if (ImGui.Checkbox(Loc.T("WhisperBanner.Enable"), ref banner))
+        {
+            config.WhisperBannerEnabled = banner;
+            plugin.SaveConfiguration();
+        }
+
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(Loc.T("WhisperBanner.EnableTooltip"));
+        }
+
+        ImGui.SameLine();
+        if (ImGui.SmallButton(Loc.T("WhisperPopup.Test") + "##bannerTest"))
+        {
+            plugin.TestWhisperBanner();
+        }
+
+        var popup = config.WhisperDesktopPopup;
+        if (ImGui.Checkbox(Loc.T("WhisperPopup.Enable"), ref popup))
+        {
+            config.WhisperDesktopPopup = popup;
+            plugin.SaveConfiguration();
+        }
+
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(Loc.T("WhisperPopup.EnableTooltip"));
+        }
+
+        ImGui.SameLine();
+        if (ImGui.SmallButton(Loc.T("WhisperPopup.Test")))
+        {
+            plugin.NotifyWhisper(null, "C4T", Loc.T("WhisperPopup.TestMessage"), true);
+        }
+
+        if (popup)
+        {
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(120f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
+            var seconds = config.WhisperPopupSeconds;
+            if (ImGui.SliderInt("##whisperPopupSeconds", ref seconds, 2, 30, Loc.T("WhisperPopup.Seconds")))
+            {
+                config.WhisperPopupSeconds = seconds;
+                plugin.SaveConfiguration();
+            }
+        }
+
         var flashMention = config.FlashTaskbarOnMention;
         if (ImGui.Checkbox(Loc.T("Mentions.FlashOnMention"), ref flashMention))
         {

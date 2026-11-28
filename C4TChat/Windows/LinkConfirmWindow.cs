@@ -17,6 +17,8 @@ internal sealed class LinkConfirmWindow : Window
     private string? url;
     private string host = string.Empty;
     private bool trustHost;
+    private Services.LinkRisk risk;
+    private string riskReason = string.Empty;
     private int pushedColors;
     private int focusFrames;
 
@@ -34,6 +36,7 @@ internal sealed class LinkConfirmWindow : Window
         url = link;
         host = HostOf(link);
         trustHost = false;
+        (risk, riskReason) = Services.LinkSafety.Assess(link);
         var viewport = ImGui.GetMainViewport();
         var center = viewport.Pos + viewport.Size * 0.5f;
         Position = center - new Vector2(220f, 90f) * ImGuiHelpers.GlobalScale;
@@ -79,19 +82,41 @@ internal sealed class LinkConfirmWindow : Window
         }
 
         var width = 440f * ImGuiHelpers.GlobalScale;
-        using (ImRaii.PushColor(ImGuiCol.Text, WarningColor))
+        var danger = risk == Services.LinkRisk.Danger;
+        var headerColour = danger ? ColoredTextRenderer.LinkDangerColor : WarningColor;
+        using (ImRaii.PushColor(ImGuiCol.Text, headerColour))
         {
             using (ImRaii.PushFont(UiBuilder.IconFont))
             {
-                ImGui.TextUnformatted(FontAwesomeIcon.ExclamationTriangle.ToIconString());
+                ImGui.TextUnformatted((danger ? FontAwesomeIcon.ShieldAlt : FontAwesomeIcon.ExclamationTriangle).ToIconString());
             }
 
             ImGui.SameLine();
-            ImGui.TextUnformatted(Loc.T("LinkConfirm.Question"));
+            ImGui.TextUnformatted(risk switch
+            {
+                Services.LinkRisk.Danger => Loc.T("LinkSafety.DangerTitle"),
+                Services.LinkRisk.Caution => Loc.T("LinkSafety.CautionTitle"),
+                _ => Loc.T("LinkConfirm.Question"),
+            });
         }
 
         ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + width);
-        ImGui.TextDisabled(Loc.T("LinkConfirm.Hint"));
+        if (risk != Services.LinkRisk.None)
+        {
+            using (ImRaii.PushColor(ImGuiCol.Text, headerColour))
+            {
+                ImGui.TextWrapped(Loc.T(riskReason));
+            }
+
+            if (danger)
+            {
+                ImGui.TextDisabled(Loc.T("LinkSafety.DangerHint"));
+            }
+        }
+        else
+        {
+            ImGui.TextDisabled(Loc.T("LinkConfirm.Hint"));
+        }
         ImGui.Spacing();
         ImGui.TextUnformatted(Loc.T("LinkConfirm.Site"));
         ImGui.SameLine();
@@ -108,12 +133,43 @@ internal sealed class LinkConfirmWindow : Window
         ImGui.PopTextWrapPos();
         ImGui.Spacing();
 
-        if (host.Length > 0)
+        if (host.Length > 0 && risk == Services.LinkRisk.None)
         {
             ImGui.Checkbox(Loc.T("LinkConfirm.Trust", host), ref trustHost);
         }
 
         ImGui.Spacing();
+        if (danger)
+        {
+            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Times, Loc.T("LinkSafety.Close")) || ImGui.IsKeyPressed(ImGuiKey.Escape))
+            {
+                IsOpen = false;
+            }
+
+            ImGui.SameLine();
+            if (ImGui.Button(Loc.T("LinkConfirm.Copy")))
+            {
+                ImGui.SetClipboardText(url);
+            }
+
+            ImGui.SameLine();
+            using (ImRaii.PushColor(ImGuiCol.Text, ColoredTextRenderer.LinkDangerColor))
+            {
+                if (ImGui.SmallButton(Loc.T("LinkSafety.OpenAnyway")) && ImGui.GetIO().KeyShift)
+                {
+                    ChatWindow.OpenUrl(url, plugin);
+                    IsOpen = false;
+                }
+            }
+
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip(Loc.T("LinkSafety.OpenAnywayTooltip"));
+            }
+
+            return;
+        }
+
         if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.ExternalLinkAlt, Loc.T("LinkConfirm.Open")))
         {
             if (trustHost && host.Length > 0 && !plugin.Configuration.TrustedLinkHosts.Contains(host))

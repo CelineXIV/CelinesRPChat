@@ -99,6 +99,7 @@ internal sealed unsafe class SocialWindow : Window
     private int pushedColors;
 
     private bool friendsLoading;
+    private int lastLiveFriendHash;
     private long friendsLoadingSince;
     private int lastLiveFriendCount = -1;
     private long liveFriendCountChangedAt;
@@ -129,8 +130,21 @@ internal sealed unsafe class SocialWindow : Window
 
     public override void OnOpen()
     {
-        lastFriendRequest = 0;
+        var now = Environment.TickCount64;
+        lastFriendRequest = plugin.Configuration.FriendBackgroundRefresh && plugin.LastFriendListRequest != 0
+            && now - plugin.LastFriendListRequest < 200_000
+            ? now
+            : 0;
         lastPartyRequest = 0;
+    }
+
+    internal void SyncFriendCache()
+    {
+        var proxy = (InfoProxyCommonList*)InfoProxyFriendList.Instance();
+        if (proxy != null)
+        {
+            FriendsWithCache(Read(proxy));
+        }
     }
 
     private float currentOpacity = 1f;
@@ -442,6 +456,7 @@ internal sealed unsafe class SocialWindow : Window
         {
             friendsLoading = true;
             friendsLoadingSince = Environment.TickCount64;
+            plugin.LastFriendListRequest = friendsLoadingSince;
         }
 
         var all = FriendsWithCache(Read(proxy));
@@ -620,6 +635,7 @@ internal sealed unsafe class SocialWindow : Window
             {
                 friendsLoading = true;
                 friendsLoadingSince = Environment.TickCount64;
+                plugin.LastFriendListRequest = friendsLoadingSince;
             }
         }
 
@@ -632,9 +648,22 @@ internal sealed unsafe class SocialWindow : Window
     private List<Row> FriendsWithCache(List<Row> live)
     {
         var now = Environment.TickCount64;
-        if (live.Count != lastLiveFriendCount)
+        var signature = new HashCode();
+        signature.Add(live.Count);
+        foreach (var row in live)
+        {
+            signature.Add(row.ContentId);
+            signature.Add(row.State);
+            signature.Add(row.Location);
+            signature.Add(row.Job);
+            signature.Add(row.CurrentWorld);
+        }
+
+        var hash = signature.ToHashCode();
+        if (live.Count != lastLiveFriendCount || hash != lastLiveFriendHash)
         {
             lastLiveFriendCount = live.Count;
+            lastLiveFriendHash = hash;
             liveFriendCountChangedAt = now;
         }
 
@@ -649,7 +678,8 @@ internal sealed unsafe class SocialWindow : Window
             friendsLoading = false;
         }
 
-        if (!friendsLoading && live.Count > 0)
+        var settled = now - liveFriendCountChangedAt >= 4000 || cache.Count == 0;
+        if (!friendsLoading && live.Count > 0 && settled)
         {
             if (CacheDiffers(cache, live))
             {
@@ -1310,7 +1340,7 @@ internal sealed unsafe class SocialWindow : Window
 
     private string LocationText(Row row)
     {
-        if (!IsOnline(row.State) && !row.Pending && activeTab == SocialTab.Friends && plugin.FriendLastOnline(row.ContentId) is { } seen)
+        if (plugin.Configuration.ShowFriendLastOnline && !IsOnline(row.State) && !row.Pending && activeTab == SocialTab.Friends && plugin.FriendLastOnline(row.ContentId) is { } seen)
         {
             var world = WorldName(row.HomeWorld) ?? string.Empty;
             return (world.Length > 0 ? world + "  \u00b7  " : string.Empty) + Loc.T("Friends.LastOnline", AgoShort(seen));

@@ -111,6 +111,11 @@ internal sealed class ChatWindow : Window
     private bool lastKnownFontAvailable = true;
 
     private readonly Dictionary<long, float> entryHeightCache = new();
+    private float measuredWidth = -1f;
+    private float measuredFontSize = -1f;
+    private float pendingMeasureWidth = -1f;
+    private float pendingMeasureFontSize = -1f;
+    private int stableMeasureFrames;
     private readonly HashSet<long> provisionalHeightSequences = new();
 
     private readonly Dictionary<long, byte> entryVariantCache = new();
@@ -284,6 +289,46 @@ internal sealed class ChatWindow : Window
 
     internal void NotifyViewChanged() => ViewChanged?.Invoke();
 
+    private void RevalidateHeightCache(float width, float fontSize)
+    {
+        if (measuredWidth < 0f)
+        {
+            measuredWidth = width;
+            measuredFontSize = fontSize;
+            return;
+        }
+
+        if (MathF.Abs(width - measuredWidth) <= 0.5f && MathF.Abs(fontSize - measuredFontSize) <= 0.01f)
+        {
+            stableMeasureFrames = 0;
+            return;
+        }
+
+        if (MathF.Abs(width - pendingMeasureWidth) > 0.5f || MathF.Abs(fontSize - pendingMeasureFontSize) > 0.01f)
+        {
+            pendingMeasureWidth = width;
+            pendingMeasureFontSize = fontSize;
+            stableMeasureFrames = 0;
+            return;
+        }
+
+        if (++stableMeasureFrames < 8)
+        {
+            return;
+        }
+
+        entryHeightCache.Clear();
+        entryVariantCache.Clear();
+        provisionalHeightSequences.Clear();
+        measuredWidth = width;
+        measuredFontSize = fontSize;
+        stableMeasureFrames = 0;
+        if (stickToBottom)
+        {
+            pinToBottomFramesRemaining = Math.Max(pinToBottomFramesRemaining, 3);
+        }
+    }
+
     internal void RequestComposeFocus() => pendingFocusInput = true;
 
     private void DrawCore()
@@ -392,6 +437,7 @@ internal sealed class ChatWindow : Window
         }
 
         DrawLogTabBar(config, state);
+        DrawWhisperBanner(config, state);
 
         if (config.ChatToolbarExpanded)
         {
@@ -1342,6 +1388,7 @@ internal sealed class ChatWindow : Window
         var mentionTerm = plugin.MentionTerms;
 
         var availableWidth = ImGui.GetContentRegionAvail().X;
+        RevalidateHeightCache(availableWidth, ImGui.GetFontSize());
 
         var showingWhisper = !string.IsNullOrEmpty(activeWhisperTabTarget);
         var showingNoviceNetwork = !showingWhisper && noviceNetworkTabActive;
@@ -1719,10 +1766,14 @@ internal sealed class ChatWindow : Window
         {
             ImGui.SetScrollY(MathF.Max(0f, ImGui.GetScrollY() - heightLostFromViewShrink));
         }
-        else if (hasNewOwnMessageInView || (!viewingHistory && ((hasNewEntries && nearBottomBeforeDraw) || stickToBottom)))
+        else if (hasNewOwnMessageInView || (!viewingHistory && hasNewEntries && (nearBottomBeforeDraw || stickToBottom)))
         {
             ImGui.SetScrollHereY(1f);
             stickToBottom = !viewingHistory;
+        }
+        else if (!viewingHistory && stickToBottom && ImGui.GetScrollMaxY() - ImGui.GetScrollY() > 2f)
+        {
+            ImGui.SetScrollY(ImGui.GetScrollMaxY());
         }
 
         if (!viewingHistory && liveEntries.Count > 0)
@@ -2888,6 +2939,8 @@ internal sealed class ChatWindow : Window
         if (!IsViewingWhisperTarget(tabKey, entry.Sender) && !state.MutedWhisperTargets.Contains(tabKey))
         {
             whisperUnreadCounts[tabKey] = whisperUnreadCounts.GetValueOrDefault(tabKey) + 1;
+            plugin.NotifyWhisper(tabKey, entry.Sender, entry.Text);
+            ShowWhisperBanner(tabKey, entry.Sender, entry.Text);
         }
     }
 
@@ -3141,6 +3194,10 @@ internal sealed class ChatWindow : Window
                     if (blockMenu.Success)
                     {
                         DrawBlockMenuItems(entry);
+                        if (MenuItem(Loc.T("Report.Action"), config))
+                        {
+                            plugin.OpenReport(entry.Sender, entry.SenderWorld, entry.Text);
+                        }
                     }
                 }
 
@@ -5082,6 +5139,13 @@ internal sealed class ChatWindow : Window
             drawList.AddRectFilled(min, max, ImGui.GetColorU32(custom), rounding, ImDrawFlags.RoundCornersTop);
         }
 
+        if (unread > 0 && !selected && textColor != null)
+        {
+            var pulse = (MathF.Sin(Environment.TickCount64 / 260f) + 1f) * 0.5f;
+            drawList.AddRectFilled(min, max, ImGui.GetColorU32(accent with { W = 0.10f + (0.22f * pulse) }), rounding, ImDrawFlags.RoundCornersTop);
+            drawList.AddRect(min, max, ImGui.GetColorU32(accent with { W = 0.35f + (0.6f * pulse) }), rounding, ImDrawFlags.RoundCornersTop, 1.5f * ImGuiHelpers.GlobalScale);
+        }
+
         if (selected)
         {
             drawList.AddRectFilled(min, max, ImGui.GetColorU32(accent with { W = 0.22f }), rounding, ImDrawFlags.RoundCornersTop);
@@ -5252,6 +5316,131 @@ internal sealed class ChatWindow : Window
         state.LinkshellNumber = tab.LinkshellNumber;
         state.CrossWorldLinkshellNumber = tab.CrossWorldLinkshellNumber;
         state.LastWhisperTarget = tab.LastWhisperTarget;
+    }
+
+    private string? bannerTabKey;
+    private string bannerSender = string.Empty;
+    private string bannerText = string.Empty;
+    private bool bannerVisible;
+    private long bannerShownAt;
+
+    internal void ShowWhisperBanner(string? tabKey, string sender, string text)
+    {
+        if (!plugin.Configuration.WhisperBannerEnabled && tabKey != null)
+        {
+            return;
+        }
+
+        bannerTabKey = tabKey;
+        bannerSender = sender;
+        bannerText = text.ReplaceLineEndings(" ");
+        bannerVisible = true;
+        bannerShownAt = Environment.TickCount64;
+    }
+
+    private void DrawWhisperBanner(Configuration config, CharacterState state)
+    {
+        if (!bannerVisible)
+        {
+            return;
+        }
+
+        if (bannerTabKey != null && (activeWhisperTabTarget == bannerTabKey || whisperUnreadCounts.GetValueOrDefault(bannerTabKey) == 0))
+        {
+            bannerVisible = false;
+            return;
+        }
+
+        if (bannerTabKey == null && Environment.TickCount64 - bannerShownAt > 8000)
+        {
+            bannerVisible = false;
+            return;
+        }
+
+        var scale = ImGuiHelpers.GlobalScale;
+        var accent = C4tTheme.ActiveMarkerColor(config);
+        var width = ImGui.GetContentRegionAvail().X;
+        var height = ImGui.GetTextLineHeight() + (8f * scale);
+        var min = ImGui.GetCursorScreenPos();
+        var max = min + new Vector2(width, height);
+        var age = (Environment.TickCount64 - bannerShownAt) / 1000f;
+        var pulse = age < 4f ? (MathF.Sin(age * 6f) + 1f) * 0.5f : 0.35f;
+        var drawList = ImGui.GetWindowDrawList();
+        var rounding = 5f * scale;
+        drawList.AddRectFilled(min, max, ImGui.GetColorU32(accent with { W = 0.16f + (0.14f * pulse) }), rounding);
+        drawList.AddRect(min, max, ImGui.GetColorU32(accent with { W = 0.55f + (0.45f * pulse) }), rounding, ImDrawFlags.None, 1.5f * scale);
+        drawList.AddRectFilled(min, new Vector2(min.X + (3f * scale), max.Y), ImGui.GetColorU32(accent), rounding, ImDrawFlags.RoundCornersLeft);
+
+        var closeSize = height;
+        var clicked = ImGui.InvisibleButton("##whisperBanner", new Vector2(MathF.Max(1f, width - closeSize), height));
+        var hovered = ImGui.IsItemHovered();
+        if (hovered)
+        {
+            ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            drawList.AddRectFilled(min, max, ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 0.05f)), rounding);
+        }
+
+        var textY = min.Y + ((height - ImGui.GetTextLineHeight()) / 2f);
+        var x = min.X + (10f * scale);
+        using (ImRaii.PushFont(UiBuilder.IconFont))
+        {
+            var glyph = FontAwesomeIcon.CommentDots.ToIconString();
+            drawList.AddText(new Vector2(x, textY), ImGui.GetColorU32(accent), glyph);
+            x += ImGui.CalcTextSize(glyph).X + (7f * scale);
+        }
+
+        var title = Loc.T("WhisperBanner.From", bannerSender);
+        drawList.AddText(new Vector2(x, textY), ImGui.GetColorU32(accent), title);
+        x += ImGui.CalcTextSize(title).X + (8f * scale);
+        var available = max.X - closeSize - x - (6f * scale);
+        if (available > 20f * scale)
+        {
+            var preview = bannerText;
+            if (ImGui.CalcTextSize(preview).X > available)
+            {
+                while (preview.Length > 1 && ImGui.CalcTextSize(preview + "...").X > available)
+                {
+                    preview = preview[..^1];
+                }
+
+                preview += "...";
+            }
+
+            drawList.AddText(new Vector2(x, textY), ImGui.GetColorU32(ImGui.GetStyle().Colors[(int)ImGuiCol.Text]), preview);
+        }
+
+        if (hovered)
+        {
+            ImGui.SetTooltip(Loc.T("WhisperBanner.Open"));
+        }
+
+        if (clicked)
+        {
+            bannerVisible = false;
+            if (bannerTabKey != null)
+            {
+                EnterWhisperView(config, state, bannerTabKey);
+                whisperUnreadCounts.Remove(bannerTabKey);
+                plugin.SaveConfiguration();
+            }
+        }
+
+        ImGui.SameLine(0f, 0f);
+        var closeMin = ImGui.GetCursorScreenPos();
+        if (ImGui.InvisibleButton("##whisperBannerClose", new Vector2(closeSize, height)))
+        {
+            bannerVisible = false;
+        }
+
+        var closeHovered = ImGui.IsItemHovered();
+        using (ImRaii.PushFont(UiBuilder.IconFont))
+        {
+            var glyph = FontAwesomeIcon.Times.ToIconString();
+            var glyphSize = ImGui.CalcTextSize(glyph);
+            drawList.AddText(closeMin + ((new Vector2(closeSize, height) - glyphSize) / 2f), ImGui.GetColorU32(closeHovered ? ImGui.GetStyle().Colors[(int)ImGuiCol.Text] : ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]), glyph);
+        }
+
+        ImGui.Dummy(new Vector2(0f, 2f * scale));
     }
 
     internal void EnterWhisperView(Configuration config, CharacterState state, string target)
@@ -5500,6 +5689,22 @@ internal sealed class ChatWindow : Window
         }
     }
 
+    private ChatLogEntry? LastIncomingWhisper(string name, string? world)
+    {
+        var entries = plugin.ChatLog.Snapshot();
+        for (var i = entries.Count - 1; i >= 0; i--)
+        {
+            var e = entries[i];
+            if (e.ChatType == XivChatType.TellIncoming && string.Equals(e.Sender, name, StringComparison.OrdinalIgnoreCase)
+                && (world == null || e.SenderWorld == null || string.Equals(e.SenderWorld, world, StringComparison.OrdinalIgnoreCase)))
+            {
+                return e;
+            }
+        }
+
+        return null;
+    }
+
     private bool DrawWhisperTabQuickEdit(CharacterState state, string targetName)
     {
         using var popup = ImRaii.ContextPopupItem("##whisperTabQuickEdit" + targetName);
@@ -5513,6 +5718,26 @@ internal sealed class ChatWindow : Window
         {
             closeRequested = true;
             ImGui.CloseCurrentPopup();
+        }
+
+        ImGui.Separator();
+        var at = targetName.IndexOf('@');
+        var playerName = at > 0 ? targetName[..at] : targetName;
+        string? playerWorld = at > 0 ? targetName[(at + 1)..] : null;
+        if (LastIncomingWhisper(playerName, playerWorld) is { } lastEntry)
+        {
+            DrawPlayerMenuItems(lastEntry, plugin.Configuration);
+            ImGui.Separator();
+        }
+
+        if (MenuItem(Loc.T("ChatLog.AddToBlacklistAction") + "##blistWhisper" + targetName, plugin.Configuration))
+        {
+            plugin.AddToBlacklist(playerName, playerWorld);
+        }
+
+        if (MenuItem(Loc.T("Report.Action") + "##reportWhisper" + targetName, plugin.Configuration))
+        {
+            plugin.OpenReport(playerName, playerWorld, LastIncomingWhisper(playerName, playerWorld)?.Text);
         }
 
         ImGui.Separator();

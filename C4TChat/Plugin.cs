@@ -131,7 +131,8 @@ public sealed class Plugin : IDalamudPlugin
     internal void RequestOpenUrl(string url)
     {
         var host = LinkConfirmWindow.HostOf(url);
-        if (!Configuration.ConfirmLinks || (host.Length > 0 && Configuration.TrustedLinkHosts.Contains(host)))
+        var risk = Services.LinkSafety.Risk(url);
+        if (risk == Services.LinkRisk.None && (!Configuration.ConfirmLinks || (host.Length > 0 && Configuration.TrustedLinkHosts.Contains(host))))
         {
             ChatWindow.OpenUrl(url, this);
             return;
@@ -329,9 +330,11 @@ public sealed class Plugin : IDalamudPlugin
         IFramework framework,
         IClientState clientState,
         ICondition condition,
-        IContextMenu contextMenu)
+        IContextMenu contextMenu,
+        Dalamud.Plugin.Services.INotificationManager notificationManager)
     {
         this.contextMenu = contextMenu;
+        this.notificationManager = notificationManager;
         this.pluginInterface = pluginInterface;
         this.commandManager = commandManager;
         this.partyList = partyList;
@@ -353,6 +356,7 @@ public sealed class Plugin : IDalamudPlugin
 
         migratedFromLegacy = LegacyMigration.Run(this.pluginInterface, log);
         Configuration = this.pluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        Services.LinkSafety.Enabled = Configuration.WarnSuspiciousLinks;
 
         if (!Configuration.ToolbarFlatIntroduced)
         {
@@ -446,6 +450,8 @@ public sealed class Plugin : IDalamudPlugin
         windowSystem.AddWindow(imagePreviewWindow);
         linkConfirmWindow = new LinkConfirmWindow(this);
         windowSystem.AddWindow(linkConfirmWindow);
+        reportHelpWindow = new ReportHelpWindow(this);
+        windowSystem.AddWindow(reportHelpWindow);
         avatarCropWindow = new AvatarCropWindow(this);
         windowSystem.AddWindow(avatarCropWindow);
         windowSystem.AddWindow(socialWindow);
@@ -478,6 +484,16 @@ public sealed class Plugin : IDalamudPlugin
         openLogCommandInfo = new CommandInfo(OnOpenCommand) { HelpMessage = Loc.T("Command.Help.OpenLog") };
         this.commandManager.AddHandler(CommandName, openCommandInfo);
         this.commandManager.AddHandler(LogCommandName, openLogCommandInfo);
+        ipcOpenWhisper = this.pluginInterface.GetIpcProvider<string, object>("C4TChat.OpenWhisper");
+        ipcOpenWhisper.RegisterAction(target =>
+        {
+            OpenWhisperTab(target);
+            RequestComposeFocus();
+        });
+        ipcOpenPlayerCard = this.pluginInterface.GetIpcProvider<string, string, ulong, object>("C4TChat.OpenPlayerCard");
+        ipcOpenPlayerCard.RegisterAction((name, world, contentId) => OpenPlayerCard(name, string.IsNullOrEmpty(world) ? null : world, contentId));
+        ipcAvailable = this.pluginInterface.GetIpcProvider<bool>("C4TChat.Available");
+        ipcAvailable.RegisterFunc(() => true);
         if (LegacyMigration.Check(this.pluginInterface) != LegacyMigration.LegacyState.RunningOld)
         {
             this.commandManager.AddHandler(LegacyCommandName, new CommandInfo(OnOpenCommand) { ShowInHelp = false });
@@ -500,6 +516,48 @@ public sealed class Plugin : IDalamudPlugin
     }
 
     private readonly IContextMenu contextMenu;
+    private readonly Dalamud.Plugin.Services.INotificationManager notificationManager;
+    private ReportHelpWindow reportHelpWindow = null!;
+
+    internal bool ShowNativeChatTemporarily { get; set; }
+
+    internal void TestWhisperBanner() => chatWindow.ShowWhisperBanner(null, "C4T", Loc.T("WhisperPopup.TestMessage"));
+
+    internal void OpenReport(string name, string? world, string? message) => reportHelpWindow.Open(name, world, message);
+
+    internal void NotifyWhisper(string? tabKey, string sender, string text, bool force = false)
+    {
+        if (!Configuration.WhisperDesktopPopup && !force)
+        {
+            return;
+        }
+
+        try
+        {
+            var preview = text.Length > 140 ? text[..137] + "..." : text;
+            var notification = notificationManager.AddNotification(new Dalamud.Interface.ImGuiNotification.Notification
+            {
+                Title = Loc.T("WhisperPopup.Title", sender),
+                Content = preview,
+                Type = Dalamud.Interface.ImGuiNotification.NotificationType.Info,
+                InitialDuration = TimeSpan.FromSeconds(Math.Clamp(Configuration.WhisperPopupSeconds, 2, 30)),
+                Minimized = false,
+            });
+            notification.Click += args =>
+            {
+                if (tabKey != null)
+                {
+                    OpenWhisperTab(tabKey);
+                }
+
+                args.Notification.DismissNow();
+            };
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "[C4TChat] Flüster-Benachrichtigung fehlgeschlagen.");
+        }
+    }
 
     private static readonly HashSet<string> PlayerMenuAddons = new(StringComparer.Ordinal)
     {
@@ -674,6 +732,15 @@ public sealed class Plugin : IDalamudPlugin
     private void UpdateAwayAndRelations()
     {
         RefreshFriendListInBackground();
+        if (Environment.TickCount64 >= nextFriendCacheSync)
+        {
+            nextFriendCacheSync = Environment.TickCount64 + 1000;
+            if (playerState.IsLoaded && !socialWindow.IsOpen)
+            {
+                socialWindow.SyncFriendCache();
+            }
+        }
+
         PlayerExtras.SaveIfDue();
         ShowLegacyNoticeOnce();
         PrintPendingNameChangeNotices();
@@ -821,7 +888,7 @@ public sealed class Plugin : IDalamudPlugin
             return;
         }
 
-        if (friendContentIds.Contains(entry.ContentId) && playerState.IsLoaded)
+        if (Configuration.ShowFriendLastOnline && friendContentIds.Contains(entry.ContentId) && playerState.IsLoaded)
         {
             GetCharacterState().FriendLastOnline[entry.ContentId] = DateTime.Now;
         }
@@ -833,6 +900,9 @@ public sealed class Plugin : IDalamudPlugin
     private Dictionary<ulong, bool>? friendWasOnline;
     private readonly Dictionary<ulong, int> friendOfflineScans = new();
     private long nextFriendBackgroundRefresh;
+    private long nextFriendCacheSync;
+
+    internal long LastFriendListRequest { get; set; }
     private bool friendPresenceDirty;
 
     internal unsafe List<string> GetNameCandidates()
@@ -911,10 +981,16 @@ public sealed class Plugin : IDalamudPlugin
             return;
         }
 
+        if (now - LastFriendListRequest < 60_000)
+        {
+            return;
+        }
+
         var proxy = InfoProxyFriendList.Instance();
         if (proxy != null)
         {
             ((InfoProxyCommonList*)proxy)->RequestData();
+            LastFriendListRequest = now;
         }
     }
 
@@ -962,7 +1038,7 @@ public sealed class Plugin : IDalamudPlugin
                 continue;
             }
 
-            if (online && (!state.FriendLastOnline.TryGetValue(contentId, out var lastSeen) || now - lastSeen > TimeSpan.FromMinutes(5)))
+            if (online && Configuration.ShowFriendLastOnline && (!state.FriendLastOnline.TryGetValue(contentId, out var lastSeen) || now - lastSeen > TimeSpan.FromMinutes(5)))
             {
                 state.FriendLastOnline[contentId] = now;
                 friendPresenceDirty = true;
@@ -3334,7 +3410,7 @@ public sealed class Plugin : IDalamudPlugin
         var typingMinigame = InTypingMinigame();
         if (!typingMinigame)
         {
-            SetNativeChatVisible(!Configuration.HideNativeChat);
+            SetNativeChatVisible(!Configuration.HideNativeChat || ShowNativeChatTemporarily);
         }
 
         ApplyGameStateVisibility(typingMinigame);
@@ -3502,8 +3578,15 @@ public sealed class Plugin : IDalamudPlugin
 
     internal bool IsDisposing { get; private set; }
 
+    private Dalamud.Plugin.Ipc.ICallGateProvider<string, object>? ipcOpenWhisper;
+    private Dalamud.Plugin.Ipc.ICallGateProvider<string, string, ulong, object>? ipcOpenPlayerCard;
+    private Dalamud.Plugin.Ipc.ICallGateProvider<bool>? ipcAvailable;
+
     public void Dispose()
     {
+        ipcOpenWhisper?.UnregisterAction();
+        ipcOpenPlayerCard?.UnregisterAction();
+        ipcAvailable?.UnregisterFunc();
         IsDisposing = true;
 
         chatWindow.FlushPendingDraftSave();

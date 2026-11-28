@@ -187,6 +187,19 @@ internal sealed class GeneralPage
             ImGui.SetTooltip(Loc.T("Settings.ConfirmLinksTooltip"));
         }
 
+        var warnLinks = config.WarnSuspiciousLinks;
+        if (ImGui.Checkbox(Loc.T("Settings.WarnSuspiciousLinks"), ref warnLinks))
+        {
+            config.WarnSuspiciousLinks = warnLinks;
+            Services.LinkSafety.Enabled = warnLinks;
+            plugin.SaveConfiguration();
+        }
+
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(Loc.T("Settings.WarnSuspiciousLinksTooltip"));
+        }
+
         if (config.TrustedLinkHosts.Count > 0)
         {
             ImGui.SameLine();
@@ -303,6 +316,23 @@ internal sealed class GeneralPage
         {
             config.FriendOnlineNotify = (FriendNotifyMode)notifyIndex;
             plugin.SaveConfiguration();
+        }
+
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(Loc.T("Friends.NotifyTooltip"));
+        }
+
+        var lastOnline = config.ShowFriendLastOnline;
+        if (ImGui.Checkbox(Loc.T("Friends.ShowLastOnline"), ref lastOnline))
+        {
+            config.ShowFriendLastOnline = lastOnline;
+            plugin.SaveConfiguration();
+        }
+
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(Loc.T("Friends.ShowLastOnlineTooltip"));
         }
 
         var backgroundRefresh = config.FriendBackgroundRefresh;

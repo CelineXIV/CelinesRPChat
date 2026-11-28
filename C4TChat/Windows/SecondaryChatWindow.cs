@@ -33,6 +33,11 @@ internal sealed class SecondaryChatWindow : Window
     private readonly HashSet<long> provisionalHeightSequences = new();
 
     private readonly Dictionary<long, byte> entryVariantCache = new();
+    private float measuredWidth = -1f;
+    private float measuredFontSize = -1f;
+    private float pendingMeasureWidth = -1f;
+    private float pendingMeasureFontSize = -1f;
+    private int stableMeasureFrames;
     private bool lastKnownFontAvailable = true;
 
     private readonly List<ChatLogEntry> viewMatchingLiveEntriesBuffer = new();
@@ -186,6 +191,7 @@ internal sealed class SecondaryChatWindow : Window
             }
 
             var availableWidth = ImGui.GetContentRegionAvail().X;
+            RevalidateHeightCache(availableWidth, ImGui.GetFontSize());
             using (ImRaii.PushStyle(ImGuiStyleVar.ItemSpacing, new Vector2(ImGui.GetStyle().ItemSpacing.X, config.LineSpacing), config.LineSpacing >= 0f))
             {
                 DrawFilteredEntries(config, availableWidth);
@@ -552,10 +558,14 @@ internal sealed class SecondaryChatWindow : Window
             entryVariantCache.Clear();
         }
 
-        if (viewChanged || hasNewOwnMessageInView || (hasNewEntries && nearBottomBeforeDraw) || stickToBottom)
+        if (viewChanged || hasNewOwnMessageInView || (hasNewEntries && (nearBottomBeforeDraw || stickToBottom)))
         {
             ImGui.SetScrollHereY(1f);
             stickToBottom = true;
+        }
+        else if (stickToBottom && ImGui.GetScrollMaxY() - ImGui.GetScrollY() > 2f)
+        {
+            ImGui.SetScrollY(ImGui.GetScrollMaxY());
         }
 
         lastSeenSequenceByView[viewKey] = viewSeenMax;
@@ -843,4 +853,40 @@ internal sealed class SecondaryChatWindow : Window
 
     private static bool MatchesWhisper(ChatLogEntry entry, string target) =>
         ChatWindow.MatchesWhisperTargetIgnoringCutoff(entry, target);
+
+    private void RevalidateHeightCache(float width, float fontSize)
+    {
+        if (measuredWidth < 0f)
+        {
+            measuredWidth = width;
+            measuredFontSize = fontSize;
+            return;
+        }
+
+        if (MathF.Abs(width - measuredWidth) <= 0.5f && MathF.Abs(fontSize - measuredFontSize) <= 0.01f)
+        {
+            stableMeasureFrames = 0;
+            return;
+        }
+
+        if (MathF.Abs(width - pendingMeasureWidth) > 0.5f || MathF.Abs(fontSize - pendingMeasureFontSize) > 0.01f)
+        {
+            pendingMeasureWidth = width;
+            pendingMeasureFontSize = fontSize;
+            stableMeasureFrames = 0;
+            return;
+        }
+
+        if (++stableMeasureFrames < 8)
+        {
+            return;
+        }
+
+        entryHeightCache.Clear();
+        entryVariantCache.Clear();
+        provisionalHeightSequences.Clear();
+        measuredWidth = width;
+        measuredFontSize = fontSize;
+        stableMeasureFrames = 0;
+    }
 }

@@ -329,6 +329,12 @@ public class Configuration : IPluginConfiguration
 
     public bool FlashTaskbarOnWhisper { get; set; } = true;
 
+    public bool WhisperDesktopPopup { get; set; }
+
+    public bool WhisperBannerEnabled { get; set; } = true;
+
+    public int WhisperPopupSeconds { get; set; } = 8;
+
     public bool FlashTaskbarOnMention { get; set; } = true;
 
     public HashSet<string> HiddenPlayers { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -397,6 +403,8 @@ public class Configuration : IPluginConfiguration
 
     public bool ConfirmLinks { get; set; } = true;
 
+    public bool WarnSuspiciousLinks { get; set; } = true;
+
     public bool VideoCards { get; set; } = true;
 
     public Dictionary<string, string> PlayerBirthdays { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -409,9 +417,11 @@ public class Configuration : IPluginConfiguration
 
     public List<string> TrustedLinkHosts { get; set; } = new();
 
-    public FriendNotifyMode FriendOnlineNotify { get; set; } = FriendNotifyMode.Favorites;
+    public FriendNotifyMode FriendOnlineNotify { get; set; } = FriendNotifyMode.Off;
 
-    public bool FriendBackgroundRefresh { get; set; } = true;
+    public bool FriendBackgroundRefresh { get; set; }
+
+    public bool ShowFriendLastOnline { get; set; }
 
     public Dictionary<string, string> CustomAvatars { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
