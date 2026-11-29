@@ -9,5 +9,6 @@ internal static class Changelog
         ("1.0.2", "Media Update"),
         ("1.0.3", "New Stuff"),
         ("1.0.4", "Settings Fix"),
+        ("1.0.5", "Minor Bug Fix"),
     };
 }

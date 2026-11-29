@@ -545,6 +545,7 @@ internal sealed class SecondaryChatWindow : Window
 
                 if (hadCache)
                 {
+                    ImGui.SetCursorPosY(entryTop + cachedHeight);
                     continue;
                 }
             }
@@ -563,7 +564,7 @@ internal sealed class SecondaryChatWindow : Window
             ImGui.SetScrollHereY(1f);
             stickToBottom = true;
         }
-        else if (stickToBottom && ImGui.GetScrollMaxY() - ImGui.GetScrollY() > 2f)
+        else if (stickToBottom && plugin.IsChatFontAvailable && ImGui.GetScrollMaxY() - ImGui.GetScrollY() > 2f)
         {
             ImGui.SetScrollY(ImGui.GetScrollMaxY());
         }
@@ -628,8 +629,8 @@ internal sealed class SecondaryChatWindow : Window
 
         var displayName = entry.SenderWorld != null ? $"{entry.Sender}@{entry.SenderWorld}" : entry.Sender;
 
-        var rawName = isOutgoingTell && showingWhisper ? plugin.OwnCharacterName : displayName;
-        var namePart = continuation || string.IsNullOrEmpty(rawName) ? string.Empty : rawName + ": ";
+        var rawName = isOutgoingTell && showingWhisper ? plugin.OwnCharacterName : plugin.DisplaySenderName(entry);
+        var namePart = continuation || string.IsNullOrEmpty(rawName) || entry.ChatType == XivChatType.StandardEmote ? string.Empty : rawName + (entry.ChatType == XivChatType.CustomEmote ? " " : ": ");
 
         var relation = namePart.Length > 0 ? plugin.GetRelation(entry) : 0;
         var senderColor = isOutgoingTell

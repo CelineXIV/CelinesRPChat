@@ -145,6 +145,8 @@ public class Configuration : IPluginConfiguration
 
     public bool ShowSenderStatusIcons { get; set; } = true;
 
+    public bool ShowOwnWorldName { get; set; }
+
     public bool EstateTeleportContextMenuEnabled { get; set; }
 
     public Vector4 ValidCommandColor { get; set; } = new(0.8830769f, 0.44017988f, 0f, 1f);

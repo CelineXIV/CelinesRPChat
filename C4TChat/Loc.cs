@@ -181,6 +181,8 @@ internal static class Loc
         ["Settings.SendAccentColor"] = ("Accent color (Send button, settings sidebar)", "Akzentfarbe (Senden-Button, Einstellungen-Seitenleiste)"),
         ["Settings.LogBackgroundOpacity"] = ("Chat log background opacity", "Hintergrund-Transparenz des Chatverlaufs"),
         ["Settings.TabStripBackgroundOpacity"] = ("Tab bar background opacity", "Hintergrund-Transparenz der Tableiste"),
+        ["Settings.ShowOwnWorldName"] = ("Show @world for players from your own world", "@Welt auch bei Spielern deiner eigenen Welt anzeigen"),
+        ["Settings.ShowOwnWorldNameTooltip"] = ("Off: players from your home world are shown without @world behind their name, like in the game chat. Players from other worlds always keep it.", "Aus: Spieler deiner Heimatwelt werden wie im Spiel-Chat ohne @Welt hinter dem Namen angezeigt. Bei Spielern anderer Welten steht sie immer dabei."),
         ["Settings.ShowSenderStatusIcons"] = ("Show sender status icons (mentor, sprout, ...)", "Status-Icons des Absenders anzeigen (Mentor, Neuling, ...)"),
         ["Settings.PreviewPosition"] = ("Message preview position", "Position der Nachrichtenvorschau"),
         ["Settings.PreviewPosition.Window"] = ("Separate window", "Eigenes Fenster"),
@@ -284,6 +286,10 @@ internal static class Loc
         ["Tabs.SearchHint"] = ("Search message types...", "Nachrichtentypen suchen..."),
         ["Tabs.SearchTooltip"] = ("Also searches by keyword, not just the exact name - e.g. \"plugin\" finds where other plugins' messages show up.", "Sucht auch nach Schlagwörtern, nicht nur dem genauen Namen - z.B. findet \"plugin\" die Kategorie, in der Nachrichten anderer Plugins landen."),
         ["Nav.General"] = ("General", "Allgemein"),
+        ["Settings.SearchHint"] = ("Search settings ...", "Einstellung suchen ..."),
+        ["Settings.SearchNoResults"] = ("Nothing found for \"{0}\".", "Nichts gefunden für \"{0}\"."),
+        ["Settings.SearchResults"] = ("{0} results", "{0} Treffer"),
+        ["Settings.SearchPage"] = ("Page", "Seite"),
         ["Nav.Sounds"] = ("Sounds", "Töne"),
         ["Nav.Colors"] = ("Colors", "Farben"),
         ["Nav.Tabs"] = ("Tabs", "Tabs"),
@@ -722,8 +728,20 @@ internal static class Loc
         german = string.Equals(uiLanguage, "de", StringComparison.OrdinalIgnoreCase);
     }
 
+    internal static string? HighlightKey;
+
+    internal static Action? HighlightReached;
+
+    internal static string SearchText(string key) =>
+        Strings.TryGetValue(key, out var pair) ? pair.En + "\n" + pair.De : string.Empty;
+
     public static string T(string key)
     {
+        if (HighlightKey != null && key == HighlightKey)
+        {
+            HighlightReached?.Invoke();
+        }
+
         return Strings.TryGetValue(key, out var pair) ? (german ? pair.De : pair.En) : key;
     }
 

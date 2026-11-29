@@ -20,6 +20,11 @@ internal sealed class ControlPage
         if (UiKit.Toggle(Loc.T("Control.LegacyTurn") + "##legacyTurn", ref enabled, Loc.T("Control.LegacyTurnTooltip")))
         {
             c.LegacyTurnEnabled = enabled;
+            if (enabled)
+            {
+                c.CombatLegacyEnabled = false;
+            }
+
             plugin.SaveConfiguration();
         }
 
@@ -27,5 +32,24 @@ internal sealed class ControlPage
         {
             UiKit.Callout(FontAwesomeIcon.InfoCircle, UiKit.Warn, Loc.T("Control.NotLegacy"));
         }
+
+        var combat = c.CombatLegacyEnabled;
+        if (UiKit.Toggle(Loc.T("Control.CombatLegacy") + "##combatLegacy", ref combat, Loc.T("Control.CombatLegacyTooltip")))
+        {
+            c.CombatLegacyEnabled = combat;
+            if (combat)
+            {
+                c.LegacyTurnEnabled = false;
+            }
+
+            plugin.SaveConfiguration();
+        }
+
+        if (combat && !plugin.Camera.StandardModeActive)
+        {
+            UiKit.Callout(FontAwesomeIcon.InfoCircle, UiKit.Warn, Loc.T("Control.NotStandard"));
+        }
+
+        UiKit.Hint(Loc.T("Control.OnlyOne"));
     }
 }

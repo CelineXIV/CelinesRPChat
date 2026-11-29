@@ -106,6 +106,19 @@ internal sealed class DisplayPage
             plugin.SaveConfiguration();
         }
 
+        var showOwnWorld = config.ShowOwnWorldName;
+        if (ImGui.Checkbox(Loc.T("Settings.ShowOwnWorldName"), ref showOwnWorld))
+        {
+            config.ShowOwnWorldName = showOwnWorld;
+            plugin.InvalidateChatLayout();
+            plugin.SaveConfiguration();
+        }
+
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(Loc.T("Settings.ShowOwnWorldNameTooltip"));
+        }
+
         var showDivider = config.ShowNewMessagesDivider;
         if (ImGui.Checkbox(Loc.T("Settings.ShowNewMessagesDivider"), ref showDivider))
         {

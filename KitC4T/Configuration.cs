@@ -315,6 +315,8 @@ public class Configuration : IPluginConfiguration
 
     public bool LegacyTurnEnabled { get; set; }
 
+    public bool CombatLegacyEnabled { get; set; }
+
     public bool TargetRadarEnabled { get; set; }
 
     public bool TargetRadarOverlayVisible { get; set; } = true;

@@ -31,7 +31,7 @@ internal sealed class OverviewPage
         Feature(FontAwesomeIcon.Running, "Overview.FeatureSlidecast", ToolkitPage.Slidecast, config.SlidecastEnabled);
         Feature(FontAwesomeIcon.Crosshairs, "Overview.FeatureTargetRadar", ToolkitPage.TargetRadar, config.TargetRadarEnabled);
         Feature(FontAwesomeIcon.Video, "Overview.FeatureCamera", ToolkitPage.Camera, config.CameraEnabled);
-        Feature(FontAwesomeIcon.Gamepad, "Overview.FeatureControl", ToolkitPage.Control, config.LegacyTurnEnabled);
+        Feature(FontAwesomeIcon.Gamepad, "Overview.FeatureControl", ToolkitPage.Control, config.LegacyTurnEnabled || config.CombatLegacyEnabled);
         Feature(FontAwesomeIcon.TachometerAlt, "Overview.FeatureFpsPing", ToolkitPage.FpsPing, config.FpsPingEnabled);
         Feature(FontAwesomeIcon.Handshake, "Overview.FeatureAutoAcceptTrade", ToolkitPage.AutoAcceptTrade, config.AutoAcceptTradeEnabled);
         Feature(FontAwesomeIcon.Music, "Overview.FeatureOrchestrion", ToolkitPage.Orchestrion, config.MuteOrchestrion);

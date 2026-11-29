@@ -33,6 +33,7 @@ internal sealed unsafe class CameraService : IDisposable
     private readonly IPluginLog log;
     private readonly IGameInteropProvider interop;
     private readonly IGameConfig gameConfig;
+    private readonly ICondition condition;
     private Hook<UpdateDelegate>? updateHook;
     private Hook<TargetDelegate>? targetHook;
     private bool hookAttempted;
@@ -44,7 +45,7 @@ internal sealed unsafe class CameraService : IDisposable
     private (float MinDistance, float MaxDistance, float MinFoV, float MaxFoV, float DirVMin, float DirVMax)? defaults;
     private long applyAt;
 
-    public CameraService(Plugin plugin, IFramework framework, IClientState clientState, IKeyState keyState, IObjectTable objectTable, ISigScanner sigScanner, IGameInteropProvider interop, IGameConfig gameConfig, IPluginLog log)
+    public CameraService(Plugin plugin, IFramework framework, IClientState clientState, IKeyState keyState, IObjectTable objectTable, ISigScanner sigScanner, IGameInteropProvider interop, IGameConfig gameConfig, ICondition condition, IPluginLog log)
     {
         this.plugin = plugin;
         this.framework = framework;
@@ -54,6 +55,7 @@ internal sealed unsafe class CameraService : IDisposable
         this.log = log;
         this.interop = interop;
         this.gameConfig = gameConfig;
+        this.condition = condition;
         TryHook();
 
         try
@@ -198,6 +200,12 @@ internal sealed unsafe class CameraService : IDisposable
         {
             SetMoveMode(1);
             legacySwitched = false;
+        }
+
+        if (combatSwitched)
+        {
+            SetMoveMode(0);
+            combatSwitched = false;
         }
 
         updateHook?.Dispose();
@@ -446,6 +454,32 @@ internal sealed unsafe class CameraService : IDisposable
     public bool LegacyModeActive => legacySwitched || (gameConfig.TryGet(Dalamud.Game.Config.UiControlOption.MoveMode, out uint mode) && mode == 1);
 
     private bool legacySwitched;
+    private bool combatSwitched;
+
+    public bool StandardModeActive => combatSwitched || (gameConfig.TryGet(Dalamud.Game.Config.UiControlOption.MoveMode, out uint mode) && mode == 0);
+
+    private void UpdateCombatLegacy()
+    {
+        var loggedIn = clientState.IsLoggedIn;
+        var want = plugin.Configuration.CombatLegacyEnabled && loggedIn && condition[Dalamud.Game.ClientState.Conditions.ConditionFlag.InCombat];
+        if (want && !combatSwitched)
+        {
+            if (gameConfig.TryGet(Dalamud.Game.Config.UiControlOption.MoveMode, out uint mode) && mode == 0)
+            {
+                SetMoveMode(1);
+                combatSwitched = true;
+            }
+        }
+        else if (!want && combatSwitched)
+        {
+            if (loggedIn)
+            {
+                SetMoveMode(0);
+            }
+
+            combatSwitched = false;
+        }
+    }
 
     private void UpdateLegacyTurn()
     {
@@ -486,6 +520,7 @@ internal sealed unsafe class CameraService : IDisposable
     {
         TryHook();
         UpdateLegacyTurn();
+        UpdateCombatLegacy();
         if (applyAt != 0 && Environment.TickCount64 >= applyAt)
         {
             applyAt = 0;

@@ -210,6 +210,13 @@ public sealed class Plugin : IDalamudPlugin
 
     internal string? OwnHomeWorld => playerState.IsLoaded ? playerState.HomeWorld.ValueNullable?.Name.ExtractText() : null;
 
+    internal bool ShowWorldFor(ChatLogEntry entry) =>
+        entry.SenderWorld != null
+        && (Configuration.ShowOwnWorldName || !string.Equals(entry.SenderWorld, OwnHomeWorld, StringComparison.OrdinalIgnoreCase));
+
+    internal string DisplaySenderName(ChatLogEntry entry) =>
+        ShowWorldFor(entry) ? $"{entry.Sender}@{entry.SenderWorld}" : entry.Sender;
+
     internal string? ResolveWorld(ChatLogEntry entry) =>
         entry.SenderWorld
         ?? (playerState.IsLoaded ? playerState.CurrentWorld.ValueNullable?.Name.ExtractText() : null);

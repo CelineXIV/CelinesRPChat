@@ -262,7 +262,7 @@ public sealed class Plugin : IDalamudPlugin
             SaveConfiguration();
         }
 
-        Camera = new CameraService(this, framework, clientState, keyState, objectTable, sigScanner, gameInterop, gameConfig, log);
+        Camera = new CameraService(this, framework, clientState, keyState, objectTable, sigScanner, gameInterop, gameConfig, condition, log);
         UpdateFreecamCommand();
         targetRadar = new TargetRadarService(this, framework, objectTable, clientState, condition, chatGui);
         targetRadarOverlay = new TargetRadarOverlay(this, targetRadar, this.pluginInterface, objectTable, targetManager, gameGui, clientState, condition);

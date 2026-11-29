@@ -393,6 +393,11 @@ internal sealed class ChatWindow : Window
             RestoreLastActiveView(config, state);
         }
 
+        if (focusInputDelayFrames > 0 && --focusInputDelayFrames == 0)
+        {
+            pendingFocusInput = true;
+        }
+
         if (plugin.PendingWhisperTarget is { } pendingTarget)
         {
             EnterWhisperView(config, state, pendingTarget);
@@ -524,6 +529,7 @@ internal sealed class ChatWindow : Window
 
         if (pendingFocusInput)
         {
+            ImGui.SetWindowFocus();
             ImGui.SetKeyboardFocusHere();
             pendingFocusInput = false;
         }
@@ -1475,23 +1481,6 @@ internal sealed class ChatWindow : Window
                 {
                     heightLostFromViewShrink += lostHeight;
                 }
-                else
-                {
-                    plugin.Log.Verbose("[C4TChat][JitterDiag] view={View} droppedSeq={Seq} had NO cached height (undercounts compensation)", viewKey, droppedSequence);
-                }
-            }
-
-            if (heightLostFromViewShrink > 0.5f)
-            {
-                plugin.Log.Verbose(
-                    "[C4TChat][JitterDiag] view={View} heightLost={HeightLost:F1} nearBottom={NearBottom} scrollY={ScrollY:F1} scrollMaxY={ScrollMaxY:F1} prevFirstSeq={PrevFirst} newFirstSeq={NewFirst}",
-                    viewKey,
-                    heightLostFromViewShrink,
-                    nearBottomBeforeDraw,
-                    ImGui.GetScrollY(),
-                    ImGui.GetScrollMaxY(),
-                    previousViewEntrySequences[0],
-                    viewMatchingLiveEntriesBuffer.Count > 0 ? viewMatchingLiveEntriesBuffer[0].Sequence : -1);
             }
         }
 
@@ -1649,24 +1638,13 @@ internal sealed class ChatWindow : Window
 
             var newHeight = ImGui.GetCursorPosY() - entryTop;
 
-            if (hadCache && MathF.Abs(newHeight - cachedHeight) > 0.5f)
-            {
-                plugin.Log.Verbose(
-                    "[C4TChat][JitterDiag] view={View} seq={Seq} height changed while visible: {OldHeight:F1} -> {NewHeight:F1} fontAvailable={FontAvailable} availableWidth={Width:F1}",
-                    viewKey,
-                    entry.Sequence,
-                    cachedHeight,
-                    newHeight,
-                    plugin.IsChatFontAvailable,
-                    availableWidth);
-            }
-
             if (!plugin.IsChatFontAvailable)
             {
                 provisionalHeightSequences.Add(entry.Sequence);
 
                 if (hadCache)
                 {
+                    ImGui.SetCursorPosY(entryTop + cachedHeight);
                     return;
                 }
             }
@@ -1771,7 +1749,7 @@ internal sealed class ChatWindow : Window
             ImGui.SetScrollHereY(1f);
             stickToBottom = !viewingHistory;
         }
-        else if (!viewingHistory && stickToBottom && ImGui.GetScrollMaxY() - ImGui.GetScrollY() > 2f)
+        else if (!viewingHistory && stickToBottom && plugin.IsChatFontAvailable && ImGui.GetScrollMaxY() - ImGui.GetScrollY() > 2f)
         {
             ImGui.SetScrollY(ImGui.GetScrollMaxY());
         }
@@ -2293,7 +2271,7 @@ internal sealed class ChatWindow : Window
                 }
             }
 
-            if (!isOutgoingTell && entry.SenderWorld != null && nickname == null)
+            if (!isOutgoingTell && plugin.ShowWorldFor(entry) && nickname == null)
             {
                 ImGui.SameLine(0, 2f);
                 ImGui.TextDisabled("@" + entry.SenderWorld);
@@ -3031,9 +3009,9 @@ internal sealed class ChatWindow : Window
 
                 var rawName = isOutgoingTell && showingWhisper
                     ? plugin.OwnCharacterName
-                    : (!isOutgoingTell ? plugin.GetNickname(entry) : null) ?? displayName;
+                    : (!isOutgoingTell ? plugin.GetNickname(entry) : null) ?? plugin.DisplaySenderName(entry);
 
-                var namePart = continuation || string.IsNullOrEmpty(rawName) ? string.Empty : rawName + ": ";
+                var namePart = continuation || string.IsNullOrEmpty(rawName) || entry.ChatType == XivChatType.StandardEmote ? string.Empty : rawName + (entry.ChatType == XivChatType.CustomEmote ? " " : ": ");
 
                 var relation = namePart.Length > 0 ? plugin.GetRelation(entry) : 0;
                 senderColor = isOutgoingTell
@@ -3531,16 +3509,25 @@ internal sealed class ChatWindow : Window
 
     private void InsertChatPrefillText(CharacterState state, string text)
     {
-        if (text.StartsWith('/'))
+        if (text.StartsWith('/') && TryParseTellTarget(text, out var tellTarget))
+        {
+            if (!string.IsNullOrEmpty(currentDraftKey))
+            {
+                state.Drafts[currentDraftKey] = inputText;
+            }
+
+            var targetEnd = text.IndexOf(tellTarget, StringComparison.Ordinal) + tellTarget.Length;
+            var rest = targetEnd < text.Length ? text[targetEnd..].Trim() : string.Empty;
+            var resolvedTarget = plugin.RememberWhisperTarget(state, tellTarget);
+            plugin.OpenWhisperTab(resolvedTarget);
+            inputText = rest.Length > 0 ? rest : state.Drafts.GetValueOrDefault(resolvedTarget) ?? string.Empty;
+            currentDraftKey = resolvedTarget;
+            cursorPos = selectionStart = selectionEnd = inputText.Length;
+            pendingFocusInput = true;
+        }
+        else if (text.StartsWith('/'))
         {
             inputText = text;
-
-            if (TryParseTellTarget(text, out var tellTarget))
-            {
-                var resolvedTarget = plugin.RememberWhisperTarget(state, tellTarget);
-                plugin.OpenWhisperTab(resolvedTarget);
-                currentDraftKey = resolvedTarget;
-            }
         }
         else if (!inputText.Contains(text, StringComparison.Ordinal))
         {
@@ -5990,9 +5977,12 @@ internal sealed class ChatWindow : Window
         }
     }
 
+    private int focusInputDelayFrames;
+
     private void OpenWhisperTabWithHistory(string target)
     {
         plugin.OpenWhisperTab(target);
+        focusInputDelayFrames = 2;
         RefreshWhisperHistoryForTarget(target);
     }
 

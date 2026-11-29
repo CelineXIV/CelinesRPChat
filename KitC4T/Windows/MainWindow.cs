@@ -106,7 +106,7 @@ internal sealed class MainWindow : Window
         DrawNavEntry(Loc.T("Nav.Slidecast"), FontAwesomeIcon.Running, ToolkitPage.Slidecast, c.SlidecastEnabled);
         DrawNavEntry(Loc.T("Nav.TargetRadar"), FontAwesomeIcon.Crosshairs, ToolkitPage.TargetRadar, c.TargetRadarEnabled);
         DrawNavEntry(Loc.T("Nav.Camera"), FontAwesomeIcon.Video, ToolkitPage.Camera, c.CameraEnabled);
-        DrawNavEntry(Loc.T("Nav.Control"), FontAwesomeIcon.Gamepad, ToolkitPage.Control, c.LegacyTurnEnabled);
+        DrawNavEntry(Loc.T("Nav.Control"), FontAwesomeIcon.Gamepad, ToolkitPage.Control, c.LegacyTurnEnabled || c.CombatLegacyEnabled);
         DrawNavEntry(Loc.T("Nav.FpsPing"), FontAwesomeIcon.TachometerAlt, ToolkitPage.FpsPing, c.FpsPingEnabled);
         DrawNavEntry(Loc.T("Nav.AutoAcceptTrade"), FontAwesomeIcon.Handshake, ToolkitPage.AutoAcceptTrade, c.AutoAcceptTradeEnabled);
         DrawNavEntry(Loc.T("Nav.Orchestrion"), FontAwesomeIcon.Music, ToolkitPage.Orchestrion, c.MuteOrchestrion);

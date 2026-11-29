@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
+using System.Text.RegularExpressions;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
 using Dalamud.Interface.Utility.Raii;
@@ -123,6 +126,15 @@ internal sealed class SettingsWindow : Window
 
         using (ImRaii.Child("##settingsNav", new Vector2(NavWidth(), 0), true))
         {
+            ImGui.SetNextItemWidth(-1f);
+            if (focusSearch)
+            {
+                ImGui.SetKeyboardFocusHere();
+                focusSearch = false;
+            }
+
+            ImGui.InputTextWithHint("##settingsSearch", Loc.T("Settings.SearchHint"), ref searchQuery, 64);
+            ImGui.Spacing();
             DrawNavEntry(Loc.T("Nav.General"), FontAwesomeIcon.SlidersH, SettingsPage.General);
             DrawNavEntry(Loc.T("Nav.Sounds"), FontAwesomeIcon.VolumeUp, SettingsPage.Sounds);
             DrawNavEntry(Loc.T("Nav.Mentions"), FontAwesomeIcon.At, SettingsPage.Mentions);
@@ -143,6 +155,209 @@ internal sealed class SettingsWindow : Window
         ImGui.SameLine();
 
         using (ImRaii.Child("##settingsContent", Vector2.Zero, false))
+        {
+            if (searchQuery.Trim().Length > 0)
+            {
+                DrawSearchResults();
+            }
+            else
+            {
+                var highlighting = highlightKey != null && Environment.TickCount64 < highlightUntil;
+                if (highlighting)
+                {
+                    highlightDrawn = false;
+                    Loc.HighlightKey = highlightKey;
+                    Loc.HighlightReached = OnHighlightReached;
+                }
+                else
+                {
+                    highlightKey = null;
+                }
+
+                try
+                {
+                    DrawCurrentPage();
+                }
+                finally
+                {
+                    Loc.HighlightKey = null;
+                    Loc.HighlightReached = null;
+                }
+            }
+        }
+
+        backupPage.DrawDialogs();
+    }
+
+    private string searchQuery = string.Empty;
+    private bool focusSearch;
+    private string? highlightKey;
+    private long highlightUntil;
+    private bool highlightScroll;
+    private bool highlightDrawn;
+    private static readonly Regex PlaceholderPattern = new(@"\{\d+[^}]*\}|%[\d.]*[dfs]", RegexOptions.Compiled);
+
+    internal void FocusSearch()
+    {
+        IsOpen = true;
+        focusSearch = true;
+        BringToFront();
+    }
+
+    private static string CleanLabel(string text) => PlaceholderPattern.Replace(text.Split("##")[0], "...").Replace("......", "...").Trim().TrimEnd(':').Trim();
+
+    private void OnHighlightReached()
+    {
+        if (highlightDrawn)
+        {
+            return;
+        }
+
+        highlightDrawn = true;
+        var pos = ImGui.GetCursorScreenPos();
+        var width = ImGui.GetContentRegionAvail().X;
+        var height = ImGui.GetFrameHeight();
+        if (highlightScroll)
+        {
+            ImGui.SetScrollHereY(0.3f);
+            highlightScroll = false;
+        }
+
+        var remaining = Math.Clamp((highlightUntil - Environment.TickCount64) / 2500f, 0f, 1f);
+        var pulse = (MathF.Sin(Environment.TickCount64 / 120f) + 1f) * 0.5f;
+        var accent = plugin.Configuration.SendAccentColor;
+        var pad = new Vector2(4f, 2f) * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+        var drawList = ImGui.GetWindowDrawList();
+        drawList.AddRectFilled(pos - pad, pos + new Vector2(width, height) + pad, ImGui.GetColorU32(accent with { W = (0.12f + (0.16f * pulse)) * remaining }), 4f);
+        drawList.AddRect(pos - pad, pos + new Vector2(width, height) + pad, ImGui.GetColorU32(accent with { W = (0.5f + (0.5f * pulse)) * remaining }), 4f, ImDrawFlags.None, 1.5f);
+    }
+
+    private static readonly (SettingsPage Page, string Key)[] PageKeys =
+    {
+        (SettingsPage.General, "Nav.General"), (SettingsPage.Sounds, "Nav.Sounds"), (SettingsPage.Mentions, "Nav.Mentions"),
+        (SettingsPage.Filter, "Nav.Filter"), (SettingsPage.Colors, "Nav.Colors"), (SettingsPage.Tabs, "Nav.Tabs"),
+        (SettingsPage.Rp, "Nav.Rp"), (SettingsPage.Display, "Nav.Display"), (SettingsPage.Fonts, "Nav.Fonts"),
+        (SettingsPage.FileLog, "Nav.FileLog"), (SettingsPage.WhisperContacts, "Nav.WhisperContacts"),
+        (SettingsPage.WebClient, "Nav.WebClient"), (SettingsPage.Backup, "Nav.Backup"), (SettingsPage.Info, "Nav.Info"),
+    };
+
+    private static string PageKey(SettingsPage page) => PageKeys.First(p => p.Page == page).Key;
+
+    private string cachedQuery = string.Empty;
+    private readonly List<(SettingsPage Page, string Key, string Label, string? Tooltip, bool IsPage)> searchResults = new();
+
+    private void RunSearch(string query)
+    {
+        cachedQuery = query;
+        searchResults.Clear();
+        var words = query.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        bool Hit(string haystack) => words.All(w => haystack.Contains(w, StringComparison.Ordinal));
+
+        foreach (var (page, key) in PageKeys)
+        {
+            if (Hit(Loc.SearchText(key).ToLowerInvariant()))
+            {
+                searchResults.Add((page, key, Loc.T(key), null, true));
+            }
+        }
+
+        var seen = new HashSet<string>();
+        var labelHits = new List<(SettingsPage, string, string, string?, bool)>();
+        var otherHits = new List<(SettingsPage, string, string, string?, bool)>();
+        foreach (var entry in SettingsSearchIndex.Entries)
+        {
+            var label = CleanLabel(Loc.T(entry.Key));
+            if (label.Count(char.IsLetter) < 3 || !seen.Add(entry.Page + "|" + label))
+            {
+                continue;
+            }
+
+            var labelText = Loc.SearchText(entry.Key).ToLowerInvariant();
+            var tooltip = entry.Tooltip != null ? Loc.T(entry.Tooltip) : null;
+            var fullText = labelText + "\n"
+                + (entry.Tooltip != null ? Loc.SearchText(entry.Tooltip).ToLowerInvariant() : string.Empty) + "\n"
+                + Loc.SearchText(PageKey(entry.Page)).ToLowerInvariant();
+            if (Hit(labelText))
+            {
+                labelHits.Add((entry.Page, entry.Key, label, tooltip, false));
+            }
+            else if (Hit(fullText))
+            {
+                otherHits.Add((entry.Page, entry.Key, label, tooltip, false));
+            }
+        }
+
+        searchResults.AddRange(labelHits);
+        searchResults.AddRange(otherHits);
+    }
+
+    private void DrawSearchResults()
+    {
+        var query = searchQuery.Trim();
+        if (!string.Equals(query, cachedQuery, StringComparison.Ordinal))
+        {
+            RunSearch(query);
+        }
+
+        if (searchResults.Count == 0)
+        {
+            ImGui.TextDisabled(Loc.T("Settings.SearchNoResults", query));
+            return;
+        }
+
+        ImGui.TextDisabled(Loc.T("Settings.SearchResults", searchResults.Count));
+        ImGui.Separator();
+        var scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+        for (var i = 0; i < searchResults.Count; i++)
+        {
+            var (page, key, label, tooltip, isPage) = searchResults[i];
+            var pageName = isPage ? Loc.T("Settings.SearchPage") : Loc.T(PageKey(page));
+            var pageWidth = ImGui.CalcTextSize(pageName).X;
+            var rowStart = ImGui.GetCursorScreenPos();
+            var width = ImGui.GetContentRegionAvail().X;
+            var rowHeight = ImGui.GetFrameHeight();
+            if (ImGui.Selectable("##searchResult" + i, false, ImGuiSelectableFlags.None, new Vector2(width, rowHeight)))
+            {
+                currentPage = page;
+                searchQuery = string.Empty;
+                cachedQuery = string.Empty;
+                if (!isPage)
+                {
+                    highlightKey = key;
+                    highlightUntil = Environment.TickCount64 + 2500;
+                    highlightScroll = true;
+                }
+            }
+
+            if (ImGui.IsItemHovered() && !string.IsNullOrEmpty(tooltip))
+            {
+                ImGui.SetTooltip(tooltip);
+            }
+
+            var drawList = ImGui.GetWindowDrawList();
+            var textY = rowStart.Y + ((rowHeight - ImGui.GetTextLineHeight()) / 2f);
+            var right = rowStart.X + width - pageWidth - (6f * scale);
+            var textX = rowStart.X + (6f * scale);
+            var shown = label;
+            var maxLabel = right - textX - (12f * scale);
+            if (ImGui.CalcTextSize(shown).X > maxLabel)
+            {
+                while (shown.Length > 1 && ImGui.CalcTextSize(shown + "...").X > maxLabel)
+                {
+                    shown = shown[..^1];
+                }
+
+                shown += "...";
+            }
+
+            var labelColour = isPage ? plugin.Configuration.SendAccentColor : ImGui.GetStyle().Colors[(int)ImGuiCol.Text];
+            drawList.AddText(new Vector2(textX, textY), ImGui.GetColorU32(labelColour), shown);
+            drawList.AddText(new Vector2(right, textY), ImGui.GetColorU32(ImGuiCol.TextDisabled), pageName);
+        }
+    }
+
+    private void DrawCurrentPage()
+    {
         {
             switch (currentPage)
             {
@@ -190,8 +405,6 @@ internal sealed class SettingsWindow : Window
                     break;
             }
         }
-
-        backupPage.DrawDialogs();
     }
 
     private static readonly string[] NavKeys =
