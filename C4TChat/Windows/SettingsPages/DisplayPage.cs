@@ -119,6 +119,18 @@ internal sealed class DisplayPage
             ImGui.SetTooltip(Loc.T("Settings.ShowOwnWorldNameTooltip"));
         }
 
+        var flatMenu = config.FlatContextMenu;
+        if (ImGui.Checkbox(Loc.T("Settings.FlatContextMenu"), ref flatMenu))
+        {
+            config.FlatContextMenu = flatMenu;
+            plugin.SaveConfiguration();
+        }
+
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(Loc.T("Settings.FlatContextMenuTooltip"));
+        }
+
         var showDivider = config.ShowNewMessagesDivider;
         if (ImGui.Checkbox(Loc.T("Settings.ShowNewMessagesDivider"), ref showDivider))
         {

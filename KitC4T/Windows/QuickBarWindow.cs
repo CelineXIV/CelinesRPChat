@@ -92,9 +92,48 @@ internal sealed class QuickBarWindow : Window
         }
     }
 
+    private bool DrawShortcuts(Configuration config, bool startWithSameLine)
+    {
+        var drawn = false;
+        foreach (var shortcut in QuickShortcuts.All)
+        {
+            if (!config.QuickBarShortcuts.Contains(shortcut.Key))
+            {
+                continue;
+            }
+
+            if (startWithSameLine || drawn)
+            {
+                ImGui.SameLine();
+            }
+
+            drawn = true;
+            bool pressed;
+            using (pluginInterface.UiBuilder.IconFontHandle.Push())
+            {
+                var icon = shortcut.Icon.ToIconString();
+                var side = MathF.Max(ImGui.GetFrameHeight(), ImGui.CalcTextSize(icon).X + ImGui.GetStyle().FramePadding.X * 2f);
+                pressed = ImGui.Button(icon + "##qs" + shortcut.Key, new Vector2(side, ImGui.GetFrameHeight()));
+            }
+
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip(QuickShortcuts.Label(shortcut) + (shortcut.Command.Length > 0 ? "  ·  " + shortcut.Command : string.Empty));
+            }
+
+            if (pressed)
+            {
+                shortcut.Run(plugin);
+            }
+        }
+
+        return drawn;
+    }
+
     private void DrawButtons(Configuration config)
     {
-        var any = false;
+        var any = DrawShortcuts(config, false);
+        var vertical = config.QuickBarVertical;
         var columnWidth = 0f;
         if (config.QuickBarVertical)
         {
@@ -116,7 +155,7 @@ internal sealed class QuickBarWindow : Window
                 continue;
             }
 
-            if (any && !config.QuickBarVertical)
+            if (any && !vertical)
             {
                 ImGui.SameLine();
             }
@@ -212,5 +251,7 @@ internal sealed class QuickBarWindow : Window
                 }
             }
         }
+
+        DrawShortcuts(config, true);
     }
 }

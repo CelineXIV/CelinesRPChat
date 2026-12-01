@@ -66,6 +66,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly IGameGui gameGui;
     private readonly IClientState clientState;
     private readonly ICondition condition;
+    private readonly IAetheryteList aetheryteList;
     internal ITextureProvider TextureProvider { get; }
 
     private readonly IChatGui chatGui;
@@ -83,6 +84,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly EstateTeleportService estateTeleportService;
     private readonly PerfOverlayWindow perfWindow;
     private readonly SocialWindow socialWindow;
+    private readonly FriendOnlineToastWindow friendToastWindow;
     private readonly AvatarCropWindow avatarCropWindow;
 
     internal void OpenAvatarCrop(string storedFileName, string forWhom) => avatarCropWindow.Open(storedFileName, forWhom);
@@ -338,8 +340,10 @@ public sealed class Plugin : IDalamudPlugin
         IClientState clientState,
         ICondition condition,
         IContextMenu contextMenu,
-        Dalamud.Plugin.Services.INotificationManager notificationManager)
+        Dalamud.Plugin.Services.INotificationManager notificationManager,
+        IAetheryteList aetheryteList)
     {
+        this.aetheryteList = aetheryteList;
         this.contextMenu = contextMenu;
         this.notificationManager = notificationManager;
         this.pluginInterface = pluginInterface;
@@ -453,6 +457,7 @@ public sealed class Plugin : IDalamudPlugin
         bookmarksWindow = new BookmarksWindow(this);
         perfWindow = new PerfOverlayWindow(this) { IsOpen = Configuration.ShowPerformanceOverlay };
         socialWindow = new SocialWindow(this);
+        friendToastWindow = new FriendOnlineToastWindow(this);
         imagePreviewWindow = new ImagePreviewWindow(this);
         windowSystem.AddWindow(imagePreviewWindow);
         linkConfirmWindow = new LinkConfirmWindow(this);
@@ -462,6 +467,7 @@ public sealed class Plugin : IDalamudPlugin
         avatarCropWindow = new AvatarCropWindow(this);
         windowSystem.AddWindow(avatarCropWindow);
         windowSystem.AddWindow(socialWindow);
+        windowSystem.AddWindow(friendToastWindow);
         Avatars = new AvatarService(textureProvider, textureReadbackProvider, log, this.pluginInterface.GetPluginConfigDirectory());
         Integrations = new PluginIntegrations(this.pluginInterface, log);
         PlayerExtras = new PlayerExtrasCache(this.pluginInterface.GetPluginConfigDirectory(), log);
@@ -816,6 +822,7 @@ public sealed class Plugin : IDalamudPlugin
     {
         RememberExtrasFromChat(entry);
         Away.OnEntry(entry);
+        TrackReplyState(entry);
 
         if (entry.ChatType == XivChatType.TellIncoming && !string.IsNullOrEmpty(entry.Sender) && !IsFilteredOut(entry))
         {
@@ -1068,7 +1075,7 @@ public sealed class Plugin : IDalamudPlugin
             friendWasOnline[contentId] = true;
             if (!firstScan && confirmedOffline)
             {
-                NotifyFriendOnline(entry->NameString, entry->HomeWorld);
+                NotifyFriendOnline(entry->NameString, entry->HomeWorld, contentId);
             }
         }
 
@@ -1168,10 +1175,9 @@ public sealed class Plugin : IDalamudPlugin
         }
     }
 
-    private void NotifyFriendOnline(string name, ushort homeWorld)
+    private void NotifyFriendOnline(string name, ushort homeWorld, ulong contentId)
     {
-        var mode = Configuration.FriendOnlineNotify;
-        if (mode == FriendNotifyMode.Off)
+        if (Configuration.FriendOnlineNotify == FriendNotifyMode.Off && Configuration.FriendOnlinePopup == FriendNotifyMode.Off)
         {
             return;
         }
@@ -1179,13 +1185,114 @@ public sealed class Plugin : IDalamudPlugin
         var world = dataManager.GetExcelSheet<World>().GetRowOrDefault(homeWorld)?.Name.ExtractText();
         var key = world != null ? name + "@" + world : name;
         var favorite = Configuration.FavoritePlayers.Contains(key) || Configuration.FavoritePlayers.Contains(name);
-        if (mode == FriendNotifyMode.Favorites && !favorite)
+        var shown = FindNickname(key, name, world) ?? name;
+
+        if (NotifyModeMatches(Configuration.FriendOnlineNotify, favorite))
+        {
+            chatGui.Print(new XivChatEntry { Type = XivChatType.Echo, Message = "[C4TChat] " + Loc.T(favorite ? "Friends.FavoriteOnline" : "Friends.FriendOnline", shown) });
+        }
+
+        if (NotifyModeMatches(Configuration.FriendOnlinePopup, favorite))
+        {
+            friendToastWindow.Add(name, world, shown, favorite, contentId);
+        }
+    }
+
+    private static bool NotifyModeMatches(FriendNotifyMode mode, bool favorite) =>
+        mode == FriendNotifyMode.AllFriends || (mode == FriendNotifyMode.Favorites && favorite);
+
+    internal void TestFriendPopup()
+    {
+        var name = OwnCharacterName;
+        if (string.IsNullOrEmpty(name))
+        {
+            name = "C4T";
+        }
+
+        var world = playerState.IsLoaded ? playerState.HomeWorld.Value.Name.ExtractText() : null;
+        friendToastWindow.Add(name, string.IsNullOrEmpty(world) ? null : world, name, false, 0);
+    }
+
+    private readonly Dictionary<string, (DateTime At, string Target, bool Reminded)> awaitingReply = new(StringComparer.OrdinalIgnoreCase);
+    private long nextReplyCheck;
+
+    private void TrackReplyState(ChatLogEntry entry)
+    {
+        if (string.IsNullOrEmpty(entry.Sender))
         {
             return;
         }
 
-        var shown = FindNickname(key, name, world) ?? name;
-        chatGui.Print(new XivChatEntry { Type = XivChatType.Echo, Message = "[C4TChat] " + Loc.T(favorite ? "Friends.FavoriteOnline" : "Friends.FriendOnline", shown) });
+        if (entry.ChatType == XivChatType.TellOutgoing)
+        {
+            awaitingReply.Remove(entry.Sender);
+            return;
+        }
+
+        if (entry.ChatType != XivChatType.TellIncoming || IsFilteredOut(entry))
+        {
+            return;
+        }
+
+        var target = entry.SenderWorld != null ? entry.Sender + "@" + entry.SenderWorld : entry.Sender;
+        if (!awaitingReply.TryGetValue(entry.Sender, out var existing) || existing.Reminded)
+        {
+            awaitingReply[entry.Sender] = (DateTime.Now, target, false);
+        }
+    }
+
+    private void CheckReplyReminders()
+    {
+        var now = Environment.TickCount64;
+        if (now < nextReplyCheck)
+        {
+            return;
+        }
+
+        nextReplyCheck = now + 5000;
+        if (!Configuration.WhisperReplyReminder || awaitingReply.Count == 0)
+        {
+            return;
+        }
+
+        var limit = TimeSpan.FromMinutes(Math.Clamp(Configuration.WhisperReplyReminderMinutes, 1, 120));
+        foreach (var name in new List<string>(awaitingReply.Keys))
+        {
+            var (at, target, reminded) = awaitingReply[name];
+            var waited = DateTime.Now - at;
+            if (reminded || waited < limit)
+            {
+                continue;
+            }
+
+            awaitingReply[name] = (at, target, true);
+            var atIndex = target.IndexOf('@');
+            var world = atIndex > 0 ? target[(atIndex + 1)..] : null;
+            var shown = FindNickname(target, name, world) ?? name;
+            var message = Loc.T("Whisper.ReplyReminderMessage", shown, (int)waited.TotalMinutes);
+            chatGui.Print(new XivChatEntry { Type = XivChatType.Echo, Message = "[C4TChat] " + message });
+
+            try
+            {
+                var notification = notificationManager.AddNotification(new Dalamud.Interface.ImGuiNotification.Notification
+                {
+                    Title = Loc.T("Whisper.ReplyReminderTitle"),
+                    Content = message,
+                    Type = Dalamud.Interface.ImGuiNotification.NotificationType.Info,
+                    InitialDuration = TimeSpan.FromSeconds(8),
+                    Minimized = false,
+                });
+                notification.Click += args =>
+                {
+                    OpenWhisperTab(target);
+                    args.Notification.DismissNow();
+                };
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "[C4TChat] Antwort-Erinnerung fehlgeschlagen.");
+            }
+        }
     }
 
     private void CheckFriendListForNameChanges()
@@ -1450,6 +1557,55 @@ public sealed class Plugin : IDalamudPlugin
         if (Configuration.FavoritePlayers.Remove(key))
         {
             OnRelationSettingsChanged();
+        }
+    }
+
+    internal bool IsFavoritePlayer(string name, string? world) =>
+        Configuration.FavoritePlayers.Contains(world != null ? name + "@" + world : name) || Configuration.FavoritePlayers.Contains(name);
+
+    internal void ToggleFavoritePlayer(string name, string? world)
+    {
+        var key = world != null ? name + "@" + world : name;
+        if (IsFavoritePlayer(name, world))
+        {
+            Configuration.FavoritePlayers.Remove(key);
+            Configuration.FavoritePlayers.Remove(name);
+        }
+        else
+        {
+            Configuration.FavoritePlayers.Add(key);
+        }
+
+        OnRelationSettingsChanged();
+    }
+
+    internal ushort CurrentTerritoryId => (ushort)clientState.TerritoryType;
+
+    internal Dalamud.Game.ClientState.Aetherytes.IAetheryteEntry? FindZoneAetheryte(ushort territory)
+    {
+        Dalamud.Game.ClientState.Aetherytes.IAetheryteEntry? best = null;
+        foreach (var entry in aetheryteList)
+        {
+            if (entry.TerritoryId != territory || entry.Ward != 0 || entry.Plot != 0 || entry.IsApartment || entry.IsSharedHouse)
+            {
+                continue;
+            }
+
+            if (best == null || entry.GilCost < best.GilCost)
+            {
+                best = entry;
+            }
+        }
+
+        return best;
+    }
+
+    internal unsafe void TeleportToAetheryte(Dalamud.Game.ClientState.Aetherytes.IAetheryteEntry entry)
+    {
+        var telepo = FFXIVClientStructs.FFXIV.Client.Game.UI.Telepo.Instance();
+        if (telepo != null)
+        {
+            telepo->Teleport(entry.AetheryteId, entry.SubIndex);
         }
     }
 
@@ -3412,6 +3568,7 @@ public sealed class Plugin : IDalamudPlugin
     {
         FlushConfigurationIfDue();
         UpdateAwayAndRelations();
+        CheckReplyReminders();
         ReplaceNativeSocialWindow();
 
         var typingMinigame = InTypingMinigame();

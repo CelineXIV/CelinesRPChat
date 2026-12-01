@@ -188,9 +188,13 @@ internal sealed unsafe class TargetRadarOverlay : Window, IDisposable
             rowDraw.AddRectFilled(lineStart - new Vector2(4f, 0f), lineStart + new Vector2(-1.5f, lineHeight), ImGui.GetColorU32(accent), 1.5f);
         }
 
-        if (hovered)
+        if (hovered || ImGui.IsMouseHoveringRect(lineStart, lineStart + new Vector2(width, lineHeight)))
         {
             hoveredObject = entry.ObjectId;
+        }
+
+        if (hovered)
+        {
             ImGui.GetWindowDrawList().AddRectFilled(lineStart, lineStart + new Vector2(width, lineHeight), ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 0.08f)), 3f);
             HandleClicks(entry);
         }
@@ -771,12 +775,13 @@ internal sealed unsafe class TargetRadarOverlay : Window, IDisposable
         var drawList = ImGui.GetBackgroundDrawList();
         foreach (var entry in service.Entries)
         {
-            if (!entry.TargetingMe || !entry.InRange || service.Hidden.Contains(entry.Name))
+            var isHovered = hoveredObject == entry.ObjectId;
+            if (!entry.InRange || service.Hidden.Contains(entry.Name) || (!entry.TargetingMe && !isHovered))
             {
                 continue;
             }
 
-            if (config.TargetRadarMarkerOnHoverOnly && hoveredObject != entry.ObjectId)
+            if (config.TargetRadarMarkerOnHoverOnly && !isHovered)
             {
                 continue;
             }

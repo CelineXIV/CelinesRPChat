@@ -13,20 +13,49 @@ internal sealed class CommandToolPage
     private readonly Plugin plugin;
     private Guid? selectedId;
     private string search = string.Empty;
+    private readonly QuickBarPage quickBarPage;
+    private bool selectQuickBar;
 
     public CommandToolPage(Plugin plugin)
     {
         this.plugin = plugin;
+        quickBarPage = new QuickBarPage(plugin);
     }
+
+    public void ShowQuickBar() => selectQuickBar = true;
 
     public void Draw()
     {
         var config = plugin.Configuration;
-        UiKit.PageHeader(FontAwesomeIcon.ListOl, Loc.T("Nav.CommandTool"), Loc.T("Macro.PageDescription"));
+        UiKit.PageHeader(FontAwesomeIcon.Bolt, Loc.T("Nav.CommandTool"), Loc.T("Macro.PageDescription"));
 
-        DrawMacroList(config);
-        ImGui.SameLine();
-        DrawMacroDetails(config);
+        using var tabs = ImRaii.TabBar("##commandTabs");
+        if (!tabs)
+        {
+            return;
+        }
+
+        using (var macros = ImRaii.TabItem(Loc.T("Macro.TabCommands")))
+        {
+            if (macros)
+            {
+                ImGui.Spacing();
+                DrawMacroList(config);
+                ImGui.SameLine();
+                DrawMacroDetails(config);
+            }
+        }
+
+        var flags = selectQuickBar ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None;
+        selectQuickBar = false;
+        using (var quick = ImRaii.TabItem(Loc.T("Nav.QuickBar"), flags))
+        {
+            if (quick)
+            {
+                ImGui.Spacing();
+                quickBarPage.Draw();
+            }
+        }
     }
 
     private void DrawMacroList(Configuration config)

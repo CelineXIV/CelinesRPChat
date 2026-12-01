@@ -316,4 +316,127 @@ internal static class UiKit
 
         return confirmed;
     }
+
+    public static bool MenuItem(FontAwesomeIcon icon, string label, bool enabled = true, Vector4? color = null, string? shortcut = null, bool selected = false)
+    {
+        var font = ImGui.GetFontSize();
+        var spaceWidth = MathF.Max(1f, ImGui.CalcTextSize(" ").X);
+        var gutter = new string(' ', (int)MathF.Ceiling(font * 1.45f / spaceWidth));
+        var tailWidth = shortcut != null ? ImGui.CalcTextSize(shortcut).X + font : font * 1.6f;
+        var tail = new string(' ', (int)MathF.Ceiling(tailWidth / spaceWidth));
+        var accent = Accent;
+        bool clicked;
+        using (ImRaii.Disabled(!enabled))
+        using (ImRaii.PushColor(ImGuiCol.HeaderHovered, accent with { W = 0.16f })
+                   .Push(ImGuiCol.HeaderActive, accent with { W = 0.3f })
+                   .Push(ImGuiCol.Header, accent with { W = 0.12f }))
+        using (ImRaii.PushColor(ImGuiCol.Text, color ?? accent, color != null || selected))
+        {
+            clicked = ImGui.Selectable(gutter + label + tail + "##" + label, false);
+        }
+
+        var min = ImGui.GetItemRectMin();
+        var max = ImGui.GetItemRectMax();
+        var drawList = ImGui.GetWindowDrawList();
+        if (enabled && ImGui.IsItemHovered())
+        {
+            var pad = new Vector2(3f, 1f) * Scale;
+            drawList.AddRect(min - pad, max + pad, ImGui.GetColorU32(accent with { W = 0.85f }), 4f * Scale, ImDrawFlags.None, 1.5f * Scale);
+        }
+
+        using (ImRaii.PushFont(UiBuilder.IconFont))
+        {
+            var glyph = icon.ToIconString();
+            var size = ImGui.CalcTextSize(glyph) * 0.9f;
+            var slot = font * 1.2f;
+            var tint = (color ?? accent) with { W = enabled ? 1f : 0.35f };
+            drawList.AddText(UiBuilder.IconFont, font * 0.9f, new Vector2(min.X + ((slot - size.X) / 2f), min.Y + ((max.Y - min.Y - size.Y) / 2f)), ImGui.GetColorU32(tint), glyph);
+            if (selected)
+            {
+                var check = FontAwesomeIcon.Check.ToIconString();
+                var checkSize = ImGui.CalcTextSize(check) * 0.85f;
+                drawList.AddText(UiBuilder.IconFont, font * 0.85f, new Vector2(max.X - checkSize.X - 4f * Scale, min.Y + ((max.Y - min.Y - checkSize.Y) / 2f)), ImGui.GetColorU32(accent), check);
+            }
+        }
+
+        if (!selected && shortcut != null)
+        {
+            var shortcutSize = ImGui.CalcTextSize(shortcut);
+            drawList.AddText(new Vector2(max.X - shortcutSize.X - 4f * Scale, min.Y + ((max.Y - min.Y - shortcutSize.Y) / 2f)), ImGui.GetColorU32(Muted), shortcut);
+        }
+
+        return clicked && enabled;
+    }
+
+    public static bool BeginIconMenu(FontAwesomeIcon icon, string label)
+    {
+        var font = ImGui.GetFontSize();
+        var spaceWidth = MathF.Max(1f, ImGui.CalcTextSize(" ").X);
+        var gutter = new string(' ', (int)MathF.Ceiling(font * 1.45f / spaceWidth));
+        bool open;
+        using (ImRaii.PushColor(ImGuiCol.HeaderHovered, Accent with { W = 0.16f }).Push(ImGuiCol.Header, Accent with { W = 0.12f }))
+        {
+            open = ImGui.BeginMenu(gutter + label + "##" + label);
+        }
+
+        var min = ImGui.GetItemRectMin();
+        var max = ImGui.GetItemRectMax();
+        using (ImRaii.PushFont(UiBuilder.IconFont))
+        {
+            var glyph = icon.ToIconString();
+            var size = ImGui.CalcTextSize(glyph) * 0.9f;
+            var slot = font * 1.2f;
+            ImGui.GetWindowDrawList().AddText(UiBuilder.IconFont, font * 0.9f, new Vector2(min.X + ((slot - size.X) / 2f), min.Y + ((max.Y - min.Y - size.Y) / 2f)), ImGui.GetColorU32(Accent), glyph);
+        }
+
+        return open;
+    }
+
+    public static void EmptyState(FontAwesomeIcon icon, string title, string text, string? buttonLabel, Action? action)
+    {
+        var avail = ImGui.GetContentRegionAvail();
+        var width = MathF.Min(420f * Scale, avail.X - 20f * Scale);
+        var startY = ImGui.GetCursorPosY() + MathF.Max(10f * Scale, (avail.Y * 0.25f) - 60f * Scale);
+        var drawList = ImGui.GetWindowDrawList();
+        var bob = MathF.Sin(Environment.TickCount64 / 600f) * 3f * Scale;
+        ImGui.SetCursorPosY(startY);
+        var center = new Vector2(ImGui.GetCursorScreenPos().X + (avail.X / 2f), ImGui.GetCursorScreenPos().Y + 34f * Scale + bob);
+        drawList.AddCircleFilled(center, 34f * Scale, ImGui.GetColorU32(Accent with { W = 0.12f }));
+        drawList.AddCircle(center, 34f * Scale, ImGui.GetColorU32(Accent with { W = 0.35f }), 0, 1.5f * Scale);
+        using (ImRaii.PushFont(UiBuilder.IconFont))
+        {
+            var glyph = icon.ToIconString();
+            var size = ImGui.CalcTextSize(glyph) * 1.8f;
+            drawList.AddText(UiBuilder.IconFont, ImGui.GetFontSize() * 1.8f, center - (size / 2f), ImGui.GetColorU32(Accent), glyph);
+        }
+
+        ImGui.Dummy(new Vector2(1f, 80f * Scale));
+        using (plugin?.NavFont?.Push())
+        {
+            var titleSize = ImGui.CalcTextSize(title);
+            ImGui.SetCursorPosX(ImGui.GetCursorPosX() + MathF.Max(0f, (avail.X - titleSize.X) / 2f));
+            ImGui.TextColored(Glow, title);
+        }
+
+        ImGui.SetCursorPosX(ImGui.GetCursorPosX() + MathF.Max(0f, (avail.X - width) / 2f));
+        using (ImRaii.PushColor(ImGuiCol.Text, Muted))
+        using (ImRaii.TextWrapPos(ImGui.GetCursorPosX() + width))
+        {
+            ImGui.TextWrapped(text);
+        }
+
+        if (buttonLabel != null && action != null)
+        {
+            ImGui.Spacing();
+            var buttonWidth = Dalamud.Interface.Components.ImGuiComponents.GetIconButtonWithTextWidth(FontAwesomeIcon.UserCheck, buttonLabel);
+            ImGui.SetCursorPosX(ImGui.GetCursorPosX() + MathF.Max(0f, (avail.X - buttonWidth) / 2f));
+            using (ImRaii.PushColor(ImGuiCol.Button, Accent with { W = 0.6f }))
+            {
+                if (Dalamud.Interface.Components.ImGuiComponents.IconButtonWithText(FontAwesomeIcon.UserCheck, buttonLabel))
+                {
+                    action();
+                }
+            }
+        }
+    }
 }

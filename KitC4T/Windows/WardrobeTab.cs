@@ -35,8 +35,18 @@ internal sealed class WardrobeTab
     private HashSet<string> enabledCache = new(StringComparer.OrdinalIgnoreCase);
     private bool ignoreFromNowOn;
     private readonly HashSet<Guid> multi = new();
+    private readonly TagFilter filter = new();
     private DesignDraft? draft;
     private bool openDraft;
+    private bool scrollToSelected;
+    private Guid? renameId;
+    private string renameText = string.Empty;
+    private bool openRename;
+    private Guid? pendingDelete;
+    private bool openDelete;
+    private readonly Dictionary<byte, (WardrobeService.SlotSnapshot Snap, Guid? PieceId)> hiddenWorn = new();
+
+    internal Action<WardrobePiece>? StartOutfitWith { get; set; }
 
     private sealed class DesignDraft
     {
@@ -107,7 +117,7 @@ internal sealed class WardrobeTab
         if (detailsWidth > 0)
         {
             ImGui.SameLine();
-            using var details = ImRaii.Child("##pieceDetails", new Vector2(detailsWidth, height), true);
+            using var details = ImRaii.Child("##pieceDetails", new Vector2(detailsWidth, height), true, ImGuiWindowFlags.AlwaysVerticalScrollbar);
             if (details)
             {
                 DrawDetails();
@@ -116,6 +126,8 @@ internal sealed class WardrobeTab
 
         DrawConflictPopup();
         DrawDraftPopup();
+        DrawRenamePopup();
+        DrawDeletePopup();
     }
 
     public void DrawFooter()
@@ -152,6 +164,7 @@ internal sealed class WardrobeTab
                     if (SlotButton(slot))
                     {
                         var piece = new WardrobePiece { Name = Loc.T("Pieces.NewName"), Slot = slot };
+                        plugin.Profiles.AssignDefaultBody(piece);
                         Pieces.Add(piece);
                         selected = piece.Id;
                         drawer = "slot" + slot;
@@ -240,14 +253,17 @@ internal sealed class WardrobeTab
 
         var hovered = ImGui.IsItemHovered();
         var drawList = ImGui.GetWindowDrawList();
-        if (active || hovered)
+        var hover = Motion.Towards("dr" + key, hovered);
+        var on = Motion.Towards("dra" + key, active);
+        var fill = MathF.Max(hover * 0.12f, on * 0.25f);
+        if (fill > 0.005f)
         {
-            drawList.AddRectFilled(pos, pos + new Vector2(width, height), ImGui.GetColorU32(UiKit.Accent with { W = active ? 0.25f : 0.1f }), 6f * S);
+            drawList.AddRectFilled(pos, pos + new Vector2(width, height), ImGui.GetColorU32(UiKit.Accent with { W = fill }), 6f * S);
         }
 
-        if (active)
+        if (on > 0.01f)
         {
-            drawList.AddRectFilled(pos, pos + new Vector2(3f * S, height), ImGui.GetColorU32(UiKit.Accent), 2f * S);
+            drawList.AddRectFilled(pos + new Vector2(0f, height * (1f - on) / 2f), pos + new Vector2(3f * S, height * (1f + on) / 2f), ImGui.GetColorU32(UiKit.Accent with { W = on }), 2f * S);
         }
 
         using (ImRaii.PushFont(UiBuilder.IconFont))
@@ -284,25 +300,42 @@ internal sealed class WardrobeTab
         {
             query = Pieces.Where(p => p.Name.Contains(search, StringComparison.OrdinalIgnoreCase)
                 || service.ItemName(p.Slot, p.ItemId).Contains(search, StringComparison.OrdinalIgnoreCase)
-                || p.Mods.Any(m => m.Name.Contains(search, StringComparison.OrdinalIgnoreCase)));
+                || p.Mods.Any(m => m.Name.Contains(search, StringComparison.OrdinalIgnoreCase))
+                || p.Tags.Any(t => t.Contains(search, StringComparison.OrdinalIgnoreCase)));
         }
 
-        var list = query.OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        if (filter.Active)
+        {
+            var stains = service.Stains();
+            query = query.Where(p => filter.Matches(TagsWithBodies(p), () => TagFilter.ColorsOf(new[] { p.Stain1, p.Stain2 }, stains)));
+        }
+
+        if (BodyFilterActive)
+        {
+            query = query.Where(plugin.Profiles.Fits);
+        }
+
+        var list = SortPieces(query);
         multi.RemoveWhere(id => Pieces.All(p => p.Id != id));
+        DrawSortRow();
+        filter.Draw("pieces", Pieces.SelectMany(p => p.Tags).Concat(Config.BodyPresets.Select(b => b.Name)));
         if (multi.Count > 0)
         {
             DrawSelectionBar();
-        }
-        else
-        {
-            UiKit.Hint(Loc.T("Pieces.MultiHint"));
         }
 
         ImGui.Spacing();
         if (list.Count == 0)
         {
-            ImGui.Spacing();
-            UiKit.Callout(FontAwesomeIcon.Tshirt, UiKit.Accent, Pieces.Count == 0 ? Loc.T("Pieces.EmptyIntro") : Loc.T("GlamourerPreview.Grid.Empty"));
+            if (Pieces.Count == 0)
+            {
+                UiKit.EmptyState(FontAwesomeIcon.Tshirt, Loc.T("Pieces.EmptyTitle"), Loc.T("Pieces.EmptyIntro"), Loc.T("Pieces.ShowWorn"), () => drawer = WornKey);
+            }
+            else
+            {
+                UiKit.EmptyState(FontAwesomeIcon.Search, Loc.T("Pieces.EmptyFilterTitle"), Loc.T("GlamourerPreview.Grid.Empty"), null, null);
+            }
+
             return;
         }
 
@@ -313,6 +346,7 @@ internal sealed class WardrobeTab
         width += MathF.Max(0f, MathF.Min((avail - (columns * width + (columns - 1) * spacing)) / columns, 40f * S));
         var imageHeight = width * 4f / 3f;
         var size = new Vector2(width, imageHeight + ImGui.GetTextLineHeight() * 2f + 14f * S);
+        ImGui.Dummy(new Vector2(1f, 3f * S));
         for (var i = 0; i < list.Count; i++)
         {
             if (i % columns != 0)
@@ -330,26 +364,53 @@ internal sealed class WardrobeTab
 
     private void DrawCard(WardrobePiece piece, Vector2 size, float imageHeight)
     {
-        var pos = ImGui.GetCursorScreenPos();
+        var basePos = ImGui.GetCursorScreenPos();
         var clicked = ImGui.InvisibleButton("##piece" + piece.Id, size);
+        if (scrollToSelected && selected == piece.Id)
+        {
+            ImGui.SetScrollHereY(0.5f);
+            scrollToSelected = false;
+        }
+
         if (!ImGui.IsItemVisible())
         {
             return;
         }
 
         var hovered = ImGui.IsItemHovered();
+        var ctxId = "##pieceCtx" + piece.Id;
+        using (var ctx = ImRaii.ContextPopupItem(ctxId))
+        {
+            if (ctx)
+            {
+                DrawPieceMenu(piece);
+            }
+        }
+
+        var key = "pc" + piece.Id;
+        var h = Motion.Towards(key, hovered);
+        var sel = Motion.Towards(key + "s", selected == piece.Id);
+        var pos = basePos - new Vector2(0f, 3f * S * h);
         var max = pos + size;
         var imageMax = new Vector2(max.X, pos.Y + imageHeight);
         var drawList = ImGui.GetWindowDrawList();
         var rounding = 10f * S;
         var worn = service.Worn.TryGetValue(piece.Slot, out var wornId) && wornId == piece.Id;
         var accent = UiKit.Accent;
+        var white = new Vector4(1f, 1f, 1f, 1f);
 
-        drawList.AddRectFilled(pos, max, ImGui.GetColorU32(new Vector4(1f, 1f, 1f, hovered ? 0.07f : 0.04f)), rounding);
+        Motion.Shadow(drawList, pos, max, rounding, h);
+        drawList.AddRectFilled(pos, max, ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 0.04f + (0.04f * h))), rounding);
         drawList.AddRectFilled(pos, imageMax, ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 0.35f)), rounding, ImDrawFlags.RoundCornersTop);
         if (Texture(piece.Id) is { } texture)
         {
             DrawImage(drawList, texture, pos, imageMax, rounding);
+        }
+        else if (piece.ItemId != 0 && plugin.GameIcon(service.ItemIcon(piece.Slot, piece.ItemId)) is { } gameIcon)
+        {
+            var side = MathF.Min(size.X * 0.5f, 64f * S) * (1f + (0.06f * h));
+            var at = ((pos + imageMax) / 2f) - new Vector2(side / 2f);
+            drawList.AddImageRounded(gameIcon, at, at + new Vector2(side), Vector2.Zero, Vector2.One, ImGui.GetColorU32(white with { W = 0.85f + (0.15f * h) }), 8f * S);
         }
         else
         {
@@ -358,17 +419,23 @@ internal sealed class WardrobeTab
                 var icon = SlotIcon(piece.Slot).ToIconString();
                 var scale = 2.4f;
                 var iconSize = ImGui.CalcTextSize(icon) * scale;
-                drawList.AddText(UiBuilder.IconFont, ImGui.GetFontSize() * scale, (pos + imageMax - iconSize) / 2f, ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 0.12f)), icon);
+                drawList.AddText(UiBuilder.IconFont, ImGui.GetFontSize() * scale, (pos + imageMax - iconSize) / 2f, ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 0.12f + (0.08f * h))), icon);
             }
         }
 
+        if (h > 0.01f)
+        {
+            drawList.AddRectFilledMultiColor(new Vector2(pos.X, imageMax.Y - 46f * S), imageMax, 0, 0, ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 0.55f * h)), ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 0.55f * h)));
+        }
+
+        var infoAlpha = 1f - (0.85f * h);
         var slotLabel = SlotName(piece.Slot);
         var slotSize = ImGui.CalcTextSize(slotLabel);
         var slotPos = pos + new Vector2(8f, 8f) * S;
-        drawList.AddRectFilled(slotPos, slotPos + slotSize + new Vector2(12f, 4f) * S, ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 0.6f)), 8f * S);
-        drawList.AddText(slotPos + new Vector2(6f, 2f) * S, ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 0.9f)), slotLabel);
+        drawList.AddRectFilled(slotPos, slotPos + slotSize + new Vector2(12f, 4f) * S, ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 0.6f * infoAlpha)), 8f * S);
+        drawList.AddText(slotPos + new Vector2(6f, 2f) * S, ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 0.9f * infoAlpha)), slotLabel);
 
-        if (piece.Mods.Count > 0)
+        if (piece.Mods.Count > 0 && infoAlpha > 0.02f)
         {
             var modText = piece.Mods.Count.ToString();
             using (ImRaii.PushFont(UiBuilder.IconFont))
@@ -377,10 +444,10 @@ internal sealed class WardrobeTab
                 var iconSize = ImGui.CalcTextSize(icon);
                 var badgeMin = new Vector2(max.X - iconSize.X - ImGui.CalcTextSize(modText).X - 22f * S, pos.Y + 8f * S);
                 var badgeMax = new Vector2(max.X - 8f * S, pos.Y + 8f * S + iconSize.Y + 4f * S);
-                drawList.AddRectFilled(badgeMin, badgeMax, ImGui.GetColorU32(accent with { W = 0.75f }), 8f * S);
-                drawList.AddText(badgeMin + new Vector2(6f, 2f) * S, ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 1f)), icon);
+                drawList.AddRectFilled(badgeMin, badgeMax, ImGui.GetColorU32(accent with { W = 0.75f * infoAlpha }), 8f * S);
+                drawList.AddText(badgeMin + new Vector2(6f, 2f) * S, ImGui.GetColorU32(white with { W = infoAlpha }), icon);
                 ImGui.PopFont();
-                drawList.AddText(new Vector2(badgeMin.X + 6f * S + iconSize.X + 4f * S, badgeMin.Y + 2f * S), ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 1f)), modText);
+                drawList.AddText(new Vector2(badgeMin.X + 6f * S + iconSize.X + 4f * S, badgeMin.Y + 2f * S), ImGui.GetColorU32(white with { W = infoAlpha }), modText);
                 ImGui.PushFont(UiBuilder.IconFont);
             }
         }
@@ -395,25 +462,40 @@ internal sealed class WardrobeTab
         }
 
         var buttonHovered = false;
-        if (hovered)
+        if (h > 0.01f)
         {
             var label = worn ? Loc.T("Pieces.TakeOff") : Loc.T("Pieces.TryOn");
             var labelSize = ImGui.CalcTextSize(label);
             var buttonSize = new Vector2(labelSize.X + 28f * S, labelSize.Y + 12f * S);
-            var buttonMin = new Vector2(max.X - buttonSize.X - 8f * S, imageMax.Y - buttonSize.Y - 8f * S);
-            buttonHovered = ImGui.IsMouseHoveringRect(buttonMin, buttonMin + buttonSize);
+            var buttonMin = new Vector2(max.X - buttonSize.X - 8f * S, imageMax.Y - buttonSize.Y - 8f * S + ((1f - h) * 8f * S));
+            buttonHovered = hovered && h > 0.5f && ImGui.IsMouseHoveringRect(buttonMin, buttonMin + buttonSize);
+            var push = Motion.Towards(key + "w", buttonHovered, 20f);
             var color = worn ? UiKit.Bad : accent;
-            drawList.AddRectFilled(buttonMin, buttonMin + buttonSize, ImGui.GetColorU32(color with { W = buttonHovered ? 1f : 0.85f }), buttonSize.Y / 2f);
-            drawList.AddText(buttonMin + new Vector2(14f, 6f) * S, ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 1f)), label);
+            drawList.AddRectFilled(buttonMin, buttonMin + buttonSize, ImGui.GetColorU32(color with { W = (0.8f + (0.2f * push)) * h }), buttonSize.Y / 2f);
+            drawList.AddText(buttonMin + new Vector2(14f, 6f) * S, ImGui.GetColorU32(white with { W = h }), label);
         }
+
+        var radius = 11f * S;
+        var bubbleY = pos.Y + 8f * S + radius;
+        var bubbleX = max.X - 8f * S - radius;
+        Motion.IconBubble(drawList, key + "more", FontAwesomeIcon.EllipsisH, new Vector2(bubbleX, bubbleY), radius, accent, h, hovered, out var moreHovered);
+        Motion.IconBubble(drawList, key + "ren", FontAwesomeIcon.Pen, new Vector2(bubbleX - (2f * radius) - 6f * S, bubbleY), radius, accent, h, hovered, out var renameHovered);
+        Motion.IconBubble(drawList, key + "img", FontAwesomeIcon.Image, new Vector2(bubbleX - (4f * radius) - 12f * S, bubbleY), radius, accent, h, hovered, out var imageHovered);
+        var bubbleHovered = moreHovered || renameHovered || imageHovered;
+
+        var flash = Motion.FlashValue(key);
+        Motion.Glow(drawList, pos, max, rounding, UiKit.Good, flash);
 
         var x = pos.X + 10f * S;
         var y = imageMax.Y + 7f * S;
         UiKit.FitText(drawList, new Vector2(x, y), max.X - 8f * S, ImGui.GetColorU32(ImGuiCol.Text), piece.Name);
         var sub = piece.ItemId != 0 ? service.ItemName(piece.Slot, piece.ItemId) : Loc.T("Pieces.NoItem");
         UiKit.FitText(drawList, new Vector2(x, y + ImGui.GetTextLineHeight() + 2f * S), max.X - 8f * S, ImGui.GetColorU32(UiKit.Muted), sub);
-        var border = selected == piece.Id ? accent : worn ? UiKit.Good with { W = 0.7f } : hovered ? accent with { W = 0.6f } : new Vector4(1f, 1f, 1f, 0.07f);
-        drawList.AddRect(pos, max, ImGui.GetColorU32(border), rounding, ImDrawFlags.None, selected == piece.Id || worn ? 2f : 1f);
+
+        var border = worn ? UiKit.Good with { W = 0.7f } : new Vector4(1f, 1f, 1f, 0.07f);
+        border = Motion.Mix(border, accent with { W = 0.7f }, h);
+        border = Motion.Mix(border, accent, sel);
+        drawList.AddRect(pos, max, ImGui.GetColorU32(border), rounding, ImDrawFlags.None, 1f + MathF.Max(sel, worn ? 1f : 0f));
 
         if (multi.Contains(piece.Id))
         {
@@ -421,7 +503,7 @@ internal sealed class WardrobeTab
             using (ImRaii.PushFont(UiBuilder.IconFont))
             {
                 var check = FontAwesomeIcon.CheckCircle.ToIconString();
-                drawList.AddText(new Vector2(max.X - ImGui.CalcTextSize(check).X - 8f * S, imageMax.Y - ImGui.CalcTextSize(check).Y - 8f * S), ImGui.GetColorU32(UiKit.Warn), check);
+                drawList.AddText(new Vector2(pos.X + 8f * S, imageMax.Y - ImGui.CalcTextSize(check).Y - 8f * S - (worn ? ImGui.GetTextLineHeight() + 10f * S : 0f)), ImGui.GetColorU32(UiKit.Warn), check);
             }
         }
 
@@ -434,6 +516,21 @@ internal sealed class WardrobeTab
                     multi.Add(piece.Id);
                 }
             }
+            else if (moreHovered)
+            {
+                selected = piece.Id;
+                ImGui.OpenPopup(ctxId);
+            }
+            else if (renameHovered)
+            {
+                selected = piece.Id;
+                BeginRename(piece);
+            }
+            else if (imageHovered)
+            {
+                selected = piece.Id;
+                zoomWindow.Open(piece.Id, piece.Name);
+            }
             else if (buttonHovered)
             {
                 ToggleWear(piece);
@@ -443,15 +540,409 @@ internal sealed class WardrobeTab
                 selected = piece.Id;
             }
         }
-        else if (hovered && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
+        else if (hovered && !bubbleHovered && !buttonHovered && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
         {
             ToggleWear(piece);
         }
 
-        if (hovered)
+        if (hovered && !ImGui.IsPopupOpen(string.Empty, ImGuiPopupFlags.AnyPopupId))
         {
-            ImGui.SetTooltip(piece.Name + (piece.Mods.Count > 0 ? "\n" + string.Join("\n", piece.Mods.Select(m => "• " + m.Name)) : string.Empty));
+            var tip = moreHovered ? Loc.T("Pieces.More")
+                : renameHovered ? Loc.T("Pieces.Rename")
+                : imageHovered ? Loc.T("Wardrobe.SetImage")
+                : piece.Name + (piece.Mods.Count > 0 ? "\n" + string.Join("\n", piece.Mods.Select(m => "• " + m.Name)) : string.Empty) + "\n\n" + Loc.T("Pieces.FooterHint");
+            ImGui.SetTooltip(tip);
         }
+    }
+
+    private void DrawPieceMenu(WardrobePiece piece)
+    {
+        var worn = service.Worn.TryGetValue(piece.Slot, out var wornId) && wornId == piece.Id;
+        ImGui.TextDisabled(UiKit.Ellipsize(piece.Name, 240f * S));
+        ImGui.Separator();
+        if (UiKit.MenuItem(worn ? FontAwesomeIcon.Undo : FontAwesomeIcon.Magic, worn ? Loc.T("Pieces.TakeOff") : Loc.T("Pieces.TryOn")))
+        {
+            ToggleWear(piece);
+        }
+
+        if (UiKit.MenuItem(FontAwesomeIcon.Pen, Loc.T("Pieces.Rename")))
+        {
+            BeginRename(piece);
+        }
+
+        if (UiKit.MenuItem(FontAwesomeIcon.Image, Loc.T("Wardrobe.SetImage")))
+        {
+            zoomWindow.Open(piece.Id, piece.Name);
+        }
+
+        if (UiKit.MenuItem(FontAwesomeIcon.CameraRetro, Loc.T("Pieces.Photo"), !plugin.Screenshots.Pending))
+        {
+            TakePhoto(piece);
+        }
+
+        if (UiKit.MenuItem(FontAwesomeIcon.Tshirt, Loc.T("Pieces.NewOutfitWith"), piece.ItemId != 0 && StartOutfitWith != null))
+        {
+            StartOutfitWith?.Invoke(piece);
+        }
+
+        var marked = multi.Contains(piece.Id);
+        if (UiKit.MenuItem(marked ? FontAwesomeIcon.MinusSquare : FontAwesomeIcon.CheckSquare, marked ? Loc.T("Pieces.Unmark") : Loc.T("Pieces.Mark")))
+        {
+            if (!multi.Remove(piece.Id))
+            {
+                multi.Add(piece.Id);
+            }
+        }
+
+        if (filter.DrawTagMenu(piece.Tags, KnownTags()))
+        {
+            plugin.SaveConfiguration();
+        }
+
+        DrawBodyMenu(piece);
+
+        if (UiKit.MenuItem(FontAwesomeIcon.Copy, Loc.T("Pieces.Duplicate")))
+        {
+            Duplicate(piece);
+        }
+
+        ImGui.Separator();
+        if (UiKit.MenuItem(FontAwesomeIcon.TrashAlt, Loc.T("Pieces.Delete"), color: UiKit.Bad))
+        {
+            pendingDelete = piece.Id;
+            openDelete = true;
+        }
+    }
+
+    private IEnumerable<string> KnownTags() => Pieces.SelectMany(p => p.Tags).Concat(Config.OutfitTags.Values.SelectMany(t => t));
+
+    private Guid? photoPiece;
+
+    private void TakePhoto(WardrobePiece piece)
+    {
+        if (plugin.Screenshots.Pending)
+        {
+            return;
+        }
+
+        var wasWorn = service.Worn.TryGetValue(piece.Slot, out var wornId) && wornId == piece.Id;
+        if (!wasWorn)
+        {
+            service.Wear(piece, Array.Empty<WardrobeConflict>(), false);
+        }
+
+        var focused = piece.Slot is not (1 or 2) && plugin.Camera.FocusSlot(piece.Slot);
+        photoPiece = piece.Id;
+        SetStatus(Loc.T("Pieces.PhotoCountdown"), false);
+        plugin.Screenshots.Request(2, bitmap =>
+        {
+            photoPiece = null;
+            if (focused)
+            {
+                plugin.Camera.EndFocus();
+            }
+
+            if (!wasWorn)
+            {
+                service.TakeOff(piece.Slot);
+            }
+
+            if (bitmap == null)
+            {
+                SetStatus(Loc.T("Outfit.ShotFailed"), true);
+                return;
+            }
+
+            try
+            {
+                PreviewImageService.ReplacePreview(bitmap, Path.Combine(previewRoot, piece.Id.ToString()));
+                previewCache.Remove(piece.Id);
+                Motion.Flash("pc" + piece.Id);
+                SetStatus(Loc.T("Pieces.PhotoSaved", piece.Name), false);
+            }
+            catch (Exception)
+            {
+                SetStatus(Loc.T("Outfit.ShotFailed"), true);
+            }
+            finally
+            {
+                bitmap.Dispose();
+            }
+        }, focused ? 0.8f : null);
+    }
+
+    private void BeginRename(WardrobePiece piece)
+    {
+        renameId = piece.Id;
+        renameText = piece.Name;
+        openRename = true;
+    }
+
+    private void DrawRenamePopup()
+    {
+        if (openRename)
+        {
+            openRename = false;
+            ImGui.OpenPopup("##renamePiece");
+        }
+
+        using var popup = ImRaii.Popup("##renamePiece");
+        if (!popup)
+        {
+            return;
+        }
+
+        var piece = Pieces.Find(p => p.Id == renameId);
+        if (piece == null)
+        {
+            ImGui.CloseCurrentPopup();
+            return;
+        }
+
+        ImGui.TextDisabled(Loc.T("Pieces.Rename").ToUpperInvariant());
+        if (ImGui.IsWindowAppearing())
+        {
+            ImGui.SetKeyboardFocusHere();
+        }
+
+        ImGui.SetNextItemWidth(280f * S);
+        var enter = ImGui.InputText("##renameText", ref renameText, 80, ImGuiInputTextFlags.EnterReturnsTrue | ImGuiInputTextFlags.AutoSelectAll);
+        var valid = !string.IsNullOrWhiteSpace(renameText);
+        using (ImRaii.Disabled(!valid))
+        using (ImRaii.PushColor(ImGuiCol.Button, UiKit.Accent with { W = 0.7f }))
+        {
+            if ((ImGui.Button(Loc.T("Common.Save")) || enter) && valid)
+            {
+                piece.Name = renameText.Trim();
+                plugin.SaveConfiguration();
+                Motion.Flash("pc" + piece.Id);
+                ImGui.CloseCurrentPopup();
+            }
+        }
+
+        ImGui.SameLine();
+        if (ImGui.Button(Loc.T("Common.Cancel")) || ImGui.IsKeyPressed(ImGuiKey.Escape))
+        {
+            ImGui.CloseCurrentPopup();
+        }
+    }
+
+    private void DrawDeletePopup()
+    {
+        if (openDelete)
+        {
+            openDelete = false;
+            ImGui.OpenPopup("##deletePieceCtx");
+        }
+
+        var piece = pendingDelete is { } id ? Pieces.Find(p => p.Id == id) : null;
+        if (UiKit.ConfirmPopup("##deletePieceCtx", Loc.T("Pieces.DeleteConfirm", piece?.Name ?? string.Empty), Loc.T("Pieces.Delete")) && piece != null)
+        {
+            Delete(piece);
+            pendingDelete = null;
+        }
+    }
+
+    private void Duplicate(WardrobePiece piece)
+    {
+        var copy = new WardrobePiece
+        {
+            Name = piece.Name + " " + Loc.T("Pieces.CopySuffix"),
+            Slot = piece.Slot,
+            ItemId = piece.ItemId,
+            Stain1 = piece.Stain1,
+            Stain2 = piece.Stain2,
+            IgnoreConflicts = piece.IgnoreConflicts,
+            Tags = new List<string>(piece.Tags),
+            Bodies = new List<Guid>(piece.Bodies),
+            Mods = piece.Mods.Select(m => new WardrobeMod
+            {
+                Directory = m.Directory,
+                Name = m.Name,
+                Priority = m.Priority,
+                Settings = m.Settings.ToDictionary(k => k.Key, v => new List<string>(v.Value)),
+            }).ToList(),
+        };
+
+        try
+        {
+            var source = Path.Combine(previewRoot, piece.Id.ToString());
+            if (Directory.Exists(source))
+            {
+                var target = Path.Combine(previewRoot, copy.Id.ToString());
+                Directory.CreateDirectory(target);
+                foreach (var file in Directory.GetFiles(source))
+                {
+                    File.Copy(file, Path.Combine(target, Path.GetFileName(file)), true);
+                }
+            }
+        }
+        catch (Exception)
+        {
+        }
+
+        Pieces.Add(copy);
+        selected = copy.Id;
+        scrollToSelected = true;
+        plugin.SaveConfiguration();
+        Motion.Flash("pc" + copy.Id);
+        SetStatus(Loc.T("Pieces.Duplicated", copy.Name), false);
+    }
+
+    private List<WardrobePiece> SortPieces(IEnumerable<WardrobePiece> query)
+    {
+        var order = new Dictionary<Guid, int>();
+        for (var i = 0; i < Pieces.Count; i++)
+        {
+            order[Pieces[i].Id] = i;
+        }
+
+        var slotOrder = WardrobeService.Slots.Select((s, i) => (s.Slot, i)).ToDictionary(x => x.Slot, x => x.i);
+        return (Config.WardrobePieceSort switch
+        {
+            1 => query.OrderByDescending(p => order.GetValueOrDefault(p.Id)),
+            2 => query.OrderBy(p => slotOrder.GetValueOrDefault(p.Slot)).ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase),
+            3 => query.OrderByDescending(p => p.Mods.Count > 0).ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase),
+            _ => query.OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase),
+        }).ToList();
+    }
+
+    private void DrawSortRow()
+    {
+        var sorts = new[] { Loc.T("Pieces.SortName"), Loc.T("Pieces.SortRecent"), Loc.T("Pieces.SortSlot"), Loc.T("Pieces.SortMods") };
+        var sort = Math.Clamp(Config.WardrobePieceSort, 0, sorts.Length - 1);
+        ImGui.SetNextItemWidth(150f * S);
+        if (ImGui.Combo("##pieceSort", ref sort, sorts, sorts.Length))
+        {
+            Config.WardrobePieceSort = sort;
+            plugin.SaveConfiguration();
+        }
+
+        if (plugin.Profiles.MultipleBodies && plugin.Profiles.ActiveBody is { } body)
+        {
+            ImGui.SameLine(0, 12f * S);
+            var only = Config.ProfileFilterPieces;
+            if (ImGui.Checkbox(Loc.T("Profiles.OnlyFitting", body.Name), ref only))
+            {
+                Config.ProfileFilterPieces = only;
+                plugin.SaveConfiguration();
+            }
+
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip(Loc.T("Profiles.OnlyFittingTooltip"));
+            }
+        }
+
+        if (multi.Count == 0)
+        {
+            ImGui.SameLine(0, 12f * S);
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextDisabled(UiKit.Ellipsize(Loc.T("Pieces.MultiHint"), ImGui.GetContentRegionAvail().X));
+        }
+    }
+
+    private bool BodyFilterActive => Config.ProfileFilterPieces && plugin.Profiles.MultipleBodies && plugin.Profiles.ActiveBody != null;
+
+    private List<string> TagsWithBodies(WardrobePiece piece)
+    {
+        var result = new List<string>(piece.Tags);
+        if (piece.Bodies.Count == 0)
+        {
+            result.AddRange(Config.BodyPresets.Select(b => b.Name));
+            return result;
+        }
+
+        foreach (var id in piece.Bodies)
+        {
+            if (plugin.Profiles.Body(id) is { } body)
+            {
+                result.Add(body.Name);
+            }
+        }
+
+        return result;
+    }
+
+    private void DrawBodyMenu(WardrobePiece piece)
+    {
+        if (Config.BodyPresets.Count == 0)
+        {
+            return;
+        }
+
+        if (!UiKit.BeginIconMenu(FontAwesomeIcon.Child, Loc.T("Profiles.BodyMenu")))
+        {
+            return;
+        }
+
+        if (UiKit.MenuItem(FontAwesomeIcon.Users, Loc.T("Profiles.AllBodies"), selected: piece.Bodies.Count == 0))
+        {
+            piece.Bodies.Clear();
+            plugin.SaveConfiguration();
+        }
+
+        ImGui.Separator();
+        foreach (var body in Config.BodyPresets)
+        {
+            var has = piece.Bodies.Contains(body.Id);
+            if (UiKit.MenuItem(FontAwesomeIcon.Child, body.Name + "##" + body.Id, selected: has))
+            {
+                if (!piece.Bodies.Remove(body.Id))
+                {
+                    piece.Bodies.Add(body.Id);
+                }
+
+                plugin.SaveConfiguration();
+            }
+        }
+
+        ImGui.EndMenu();
+    }
+
+    private void DrawVariantControls(WardrobePiece piece)
+    {
+        if (plugin.Profiles.ActiveBody is not { } body)
+        {
+            if (piece.BodyVariants.Count > 0)
+            {
+                UiKit.Hint(Loc.T("Profiles.VariantsExist", piece.BodyVariants.Count));
+            }
+
+            return;
+        }
+
+        if (piece.BodyVariants.ContainsKey(body.Id))
+        {
+            ImGui.TextColored(UiKit.Accent, Loc.T("Profiles.VariantActive", body.Name));
+            if (ImGui.SmallButton(Loc.T("Profiles.VariantRemove")))
+            {
+                piece.BodyVariants.Remove(body.Id);
+                plugin.SaveConfiguration();
+            }
+        }
+        else
+        {
+            ImGui.TextDisabled(Loc.T("Profiles.VariantDefault"));
+            if (ImGui.SmallButton(Loc.T("Profiles.VariantCreate", body.Name)))
+            {
+                piece.BodyVariants[body.Id] = piece.BaseMods.Select(m => new WardrobeMod
+                {
+                    Directory = m.Directory,
+                    Name = m.Name,
+                    Priority = m.Priority,
+                    Settings = m.Settings.ToDictionary(s => s.Key, s => new List<string>(s.Value)),
+                }).ToList();
+                plugin.SaveConfiguration();
+            }
+
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip(Loc.T("Profiles.VariantTooltip"));
+            }
+        }
+
+        ImGui.Spacing();
     }
 
     private void DrawWornPanel()
@@ -487,6 +978,16 @@ internal sealed class WardrobeTab
                 }
 
                 var snap = slots.FirstOrDefault(s => s.Slot == slot);
+                if (hiddenWorn.TryGetValue(slot, out var hidden))
+                {
+                    if (HiddenTile(slot, hidden.Snap, new Vector2(columnWidth, height)))
+                    {
+                        Unhide(slot);
+                    }
+
+                    continue;
+                }
+
                 if (SlotTile(slot, snap, new Vector2(columnWidth, height)) && snap != null)
                 {
                     QuickSave(snap);
@@ -543,6 +1044,8 @@ internal sealed class WardrobeTab
                     service.TakeOffSlot(snap.Slot);
                 }
 
+                hiddenWorn.Clear();
+
                 service.Snapshot(true);
                 service.Detect(Pieces, true);
             }
@@ -582,8 +1085,11 @@ internal sealed class WardrobeTab
         var saved = empty ? null : FindSaved(snap!);
         var rounding = 8f * S;
         var accent = saved != null ? UiKit.Good : UiKit.Accent;
-        drawList.AddRectFilled(pos, pos + size, ImGui.GetColorU32(new Vector4(1f, 1f, 1f, hovered && !empty ? 0.07f : 0.035f)), rounding);
+        var tileHover = Motion.Towards("wt" + slot + "h", hovered && !empty);
+        drawList.AddRectFilled(pos, pos + size, ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 0.035f + (0.035f * tileHover))), rounding);
+        drawList.AddRect(pos, pos + size, ImGui.GetColorU32(accent with { W = 0.45f * tileHover }), rounding);
         drawList.AddRectFilled(pos, new Vector2(pos.X + 3f * S, pos.Y + size.Y), ImGui.GetColorU32(empty ? UiKit.Muted with { W = 0.4f } : accent), rounding, ImDrawFlags.RoundCornersLeft);
+        Motion.Glow(drawList, pos, pos + size, rounding, UiKit.Good, Motion.FlashValue("wt" + slot));
 
         var iconSize = size.Y - 14f * S;
         var iconPos = pos + new Vector2(10f * S, 7f * S);
@@ -631,7 +1137,7 @@ internal sealed class WardrobeTab
         var x = iconPos.X + iconSize + 10f * S;
         var right = pos.X + size.X - 10f * S;
         var buttonWidth = ImGui.GetFrameHeight();
-        var textRight = right - (empty ? 0f : buttonWidth * 2f + 12f * S);
+        var textRight = right - (empty ? 0f : buttonWidth * 3f + 18f * S);
         var y = pos.Y + 8f * S;
         var header = SlotName(slot).ToUpperInvariant();
         if (saved != null && !string.Equals(saved.Name, snap!.ItemName, StringComparison.OrdinalIgnoreCase))
@@ -652,9 +1158,11 @@ internal sealed class WardrobeTab
             var buttonHovered = hovered && ImGui.IsMouseHoveringRect(buttonMin, buttonMin + new Vector2(buttonWidth));
             var offMin = buttonMin - new Vector2(buttonWidth + 6f * S, 0f);
             var offHovered = hovered && ImGui.IsMouseHoveringRect(offMin, offMin + new Vector2(buttonWidth));
-            if (offHovered || buttonHovered)
+            var eyeMin = offMin - new Vector2(buttonWidth + 6f * S, 0f);
+            var eyeHovered = hovered && ImGui.IsMouseHoveringRect(eyeMin, eyeMin + new Vector2(buttonWidth));
+            if (offHovered || buttonHovered || eyeHovered)
             {
-                var hoverMin = offHovered ? offMin : buttonMin;
+                var hoverMin = offHovered ? offMin : eyeHovered ? eyeMin : buttonMin;
                 drawList.AddRectFilled(hoverMin, hoverMin + new Vector2(buttonWidth), ImGui.GetColorU32((offHovered ? UiKit.Bad : UiKit.Accent) with { W = 0.2f }), 6f * S);
             }
 
@@ -666,16 +1174,23 @@ internal sealed class WardrobeTab
                 var off = FontAwesomeIcon.Times.ToIconString();
                 var offSize = ImGui.CalcTextSize(off);
                 drawList.AddText(offMin + (new Vector2(buttonWidth) - offSize) / 2f, ImGui.GetColorU32(offHovered ? UiKit.Bad : UiKit.Muted), off);
+                var eye = FontAwesomeIcon.Eye.ToIconString();
+                var eyeSize = ImGui.CalcTextSize(eye);
+                drawList.AddText(eyeMin + (new Vector2(buttonWidth) - eyeSize) / 2f, ImGui.GetColorU32(eyeHovered ? UiKit.Accent : UiKit.Muted), eye);
                 if (piece.Count > 0)
                 {
                     var puzzle = FontAwesomeIcon.PuzzlePiece.ToIconString();
-                    drawList.AddText(new Vector2(offMin.X - 6f * S - ImGui.CalcTextSize(puzzle).X, pos.Y + 8f * S), ImGui.GetColorU32(UiKit.Accent), puzzle);
+                    drawList.AddText(new Vector2(eyeMin.X - 6f * S - ImGui.CalcTextSize(puzzle).X, pos.Y + 8f * S), ImGui.GetColorU32(UiKit.Accent), puzzle);
                 }
             }
 
             if (offHovered)
             {
                 ImGui.SetTooltip(Loc.T("Pieces.TakeOffSlot"));
+            }
+            else if (eyeHovered)
+            {
+                ImGui.SetTooltip(Loc.T("Pieces.HideWorn"));
             }
             else if (hovered)
             {
@@ -696,6 +1211,12 @@ internal sealed class WardrobeTab
                 ImGui.SetTooltip(tip);
             }
 
+            if (clicked && eyeHovered)
+            {
+                Hide(slot, snap);
+                return false;
+            }
+
             if (clicked && offHovered)
             {
                 service.TakeOffSlot(slot);
@@ -713,6 +1234,82 @@ internal sealed class WardrobeTab
         }
 
         return false;
+    }
+
+    private void Hide(byte slot, WardrobeService.SlotSnapshot snap)
+    {
+        Guid? pieceId = service.Worn.TryGetValue(slot, out var id) ? id : null;
+        hiddenWorn[slot] = (snap, pieceId);
+        service.ShowEmpty(slot);
+        service.RedrawPlayer();
+        service.Snapshot(true);
+    }
+
+    private void Unhide(byte slot)
+    {
+        if (!hiddenWorn.Remove(slot, out var hidden))
+        {
+            return;
+        }
+
+        service.RestoreSlot(slot);
+        if (hidden.PieceId is { } id && Pieces.Find(p => p.Id == id) is { } piece)
+        {
+            service.Wear(piece, Array.Empty<WardrobeConflict>(), false);
+        }
+        else
+        {
+            service.RedrawPlayer();
+        }
+
+        service.Snapshot(true);
+        service.Detect(Pieces, true);
+        Motion.Flash("wt" + slot);
+    }
+
+    private bool HiddenTile(byte slot, WardrobeService.SlotSnapshot snap, Vector2 size)
+    {
+        var pos = ImGui.GetCursorScreenPos();
+        var clicked = ImGui.InvisibleButton("##hiddenTile" + slot, size);
+        var hovered = ImGui.IsItemHovered();
+        var drawList = ImGui.GetWindowDrawList();
+        var rounding = 8f * S;
+        var h = Motion.Towards("wt" + slot + "h", hovered);
+        var pulse = 0.5f + (0.5f * MathF.Sin(Environment.TickCount64 / 400f));
+        drawList.AddRectFilled(pos, pos + size, ImGui.GetColorU32(UiKit.Accent with { W = 0.04f + (0.04f * h) }), rounding);
+        drawList.AddRect(pos, pos + size, ImGui.GetColorU32(UiKit.Accent with { W = 0.25f + (0.2f * pulse) }), rounding, ImDrawFlags.None, 1f);
+        drawList.AddRectFilled(pos, new Vector2(pos.X + 3f * S, pos.Y + size.Y), ImGui.GetColorU32(UiKit.Accent with { W = 0.5f }), rounding, ImDrawFlags.RoundCornersLeft);
+
+        var iconSize = size.Y - 14f * S;
+        var iconPos = pos + new Vector2(10f * S, 7f * S);
+        drawList.AddRectFilled(iconPos, iconPos + new Vector2(iconSize), ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 0.4f)), 6f * S);
+        if (plugin.GameIcon(snap.Icon) is { } icon)
+        {
+            drawList.AddImageRounded(icon, iconPos, iconPos + new Vector2(iconSize), Vector2.Zero, Vector2.One, ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 0.35f)), 6f * S);
+        }
+
+        var buttonWidth = ImGui.GetFrameHeight();
+        var right = pos.X + size.X - 10f * S;
+        var x = iconPos.X + iconSize + 10f * S;
+        var y = pos.Y + 8f * S;
+        UiKit.FitText(drawList, new Vector2(x, y), right - buttonWidth - 8f * S, ImGui.GetColorU32(UiKit.Muted), SlotName(slot).ToUpperInvariant() + "  ·  " + Loc.T("Outfit.Hidden"));
+        UiKit.FitText(drawList, new Vector2(x, y + ImGui.GetTextLineHeight() + 2f * S), right - buttonWidth - 8f * S, ImGui.GetColorU32(UiKit.Muted), snap.ItemName);
+
+        var eyeMin = new Vector2(right - buttonWidth, pos.Y + (size.Y - buttonWidth) / 2f);
+        drawList.AddRectFilled(eyeMin, eyeMin + new Vector2(buttonWidth), ImGui.GetColorU32(UiKit.Accent with { W = 0.18f + (0.15f * h) }), 6f * S);
+        using (ImRaii.PushFont(UiBuilder.IconFont))
+        {
+            var glyph = FontAwesomeIcon.EyeSlash.ToIconString();
+            var glyphSize = ImGui.CalcTextSize(glyph);
+            drawList.AddText(eyeMin + (new Vector2(buttonWidth) - glyphSize) / 2f, ImGui.GetColorU32(UiKit.Accent), glyph);
+        }
+
+        if (hovered)
+        {
+            ImGui.SetTooltip(Loc.T("Pieces.UnhideWorn"));
+        }
+
+        return clicked;
     }
 
     private void QuickSave(WardrobeService.SlotSnapshot snap)
@@ -738,9 +1335,12 @@ internal sealed class WardrobeTab
             }
         }
 
+        plugin.Profiles.AssignDefaultBody(piece);
         Pieces.Add(piece);
         selected = piece.Id;
         plugin.SaveConfiguration();
+        Motion.Flash("wt" + snap.Slot);
+        Motion.Flash("pc" + piece.Id);
         SetStatus(Loc.T("Pieces.QuickSaved", piece.Name), false);
     }
 
@@ -778,6 +1378,10 @@ internal sealed class WardrobeTab
         var error = service.Wear(piece, handle, raise);
         service.Detect(Pieces, true);
         SetStatus(error ?? Loc.T("Pieces.Wearing", piece.Name), error != null);
+        if (error == null)
+        {
+            Motion.Flash("pc" + piece.Id);
+        }
     }
 
     private void DrawSelectionBar()
@@ -790,19 +1394,175 @@ internal sealed class WardrobeTab
         ImGui.AlignTextToFramePadding();
         ImGui.TextColored(UiKit.Warn, Loc.T("Pieces.Selected", multi.Count));
         ImGui.SameLine(0, 14f * S);
-        if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Magic, Loc.T("Pieces.SaveAsDesign")))
+        if (ImGuiComponents.IconButton(FontAwesomeIcon.Magic))
         {
             StartDraftFromPieces(Pieces.Where(p => multi.Contains(p.Id)).ToList());
         }
 
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(Loc.T("Pieces.SelectionDesign"));
+        }
+
+        if (Config.BodyPresets.Count > 0)
+        {
+            ImGui.SameLine();
+            if (ImGuiComponents.IconButton(FontAwesomeIcon.Child))
+            {
+                ImGui.OpenPopup("##multiBody");
+            }
+
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip(Loc.T("Profiles.BodyMenu"));
+            }
+        }
+
         ImGui.SameLine();
-        if (ImGui.Button(Loc.T("Pieces.ClearSelection")))
+        var openMod = ImGuiComponents.IconButton(FontAwesomeIcon.Link);
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(Loc.T("Pieces.LinkMod"));
+        }
+
+        if (openMod)
+        {
+            multiModSearch = string.Empty;
+            multiModList = service.GetModList().OrderBy(m => m.Value, StringComparer.OrdinalIgnoreCase).ToList();
+            multiModEnabled = service.EnabledMods();
+            ImGui.OpenPopup("##multiMod");
+        }
+
+        ImGui.SameLine();
+        if (ImGuiComponents.IconButton(FontAwesomeIcon.Times))
         {
             multi.Clear();
         }
 
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(Loc.T("Pieces.SelectionClear"));
+        }
+
+        DrawMultiBodyPopup();
+        DrawMultiModPopup();
         ImGui.SetCursorScreenPos(new Vector2(pos.X, pos.Y + height + 4f * S));
         ImGui.Dummy(Vector2.Zero);
+    }
+
+    private string multiModSearch = string.Empty;
+    private List<KeyValuePair<string, string>> multiModList = new();
+    private HashSet<string> multiModEnabled = new(StringComparer.OrdinalIgnoreCase);
+
+    private void DrawMultiBodyPopup()
+    {
+        using var popup = ImRaii.Popup("##multiBody");
+        if (!popup)
+        {
+            return;
+        }
+
+        var selection = Pieces.Where(p => multi.Contains(p.Id)).ToList();
+        ImGui.TextDisabled(Loc.T("Pieces.Selected", selection.Count));
+        ImGui.Separator();
+        if (UiKit.MenuItem(FontAwesomeIcon.Users, Loc.T("Profiles.AllBodies"), selected: selection.All(p => p.Bodies.Count == 0)))
+        {
+            selection.ForEach(p => p.Bodies.Clear());
+            plugin.SaveConfiguration();
+            SetStatus(Loc.T("Pieces.MultiBodySet", selection.Count, Loc.T("Profiles.AllBodies")), false);
+        }
+
+        ImGui.Separator();
+        foreach (var body in Config.BodyPresets)
+        {
+            var all = selection.All(p => p.Bodies.Contains(body.Id));
+            var some = !all && selection.Any(p => p.Bodies.Contains(body.Id));
+            if (UiKit.MenuItem(some ? FontAwesomeIcon.MinusSquare : FontAwesomeIcon.Child, body.Name + "##" + body.Id, selected: all))
+            {
+                foreach (var piece in selection)
+                {
+                    if (all)
+                    {
+                        piece.Bodies.Remove(body.Id);
+                    }
+                    else if (!piece.Bodies.Contains(body.Id))
+                    {
+                        piece.Bodies.Add(body.Id);
+                    }
+                }
+
+                plugin.SaveConfiguration();
+                SetStatus(Loc.T(all ? "Pieces.MultiBodyRemoved" : "Pieces.MultiBodySet", selection.Count, body.Name), false);
+            }
+        }
+    }
+
+    private void DrawMultiModPopup()
+    {
+        ImGui.SetNextWindowSize(new Vector2(360f * S, 400f * S));
+        using var popup = ImRaii.Popup("##multiMod");
+        if (!popup)
+        {
+            return;
+        }
+
+        if (ImGui.IsWindowAppearing())
+        {
+            ImGui.SetKeyboardFocusHere();
+        }
+
+        var selection = Pieces.Where(p => multi.Contains(p.Id)).ToList();
+        ImGui.SetNextItemWidth(-1);
+        ImGui.InputTextWithHint("##multiModSearch", Loc.T("Pieces.ModSearch"), ref multiModSearch, 100);
+        UiKit.Hint(Loc.T("Pieces.MultiModHint", selection.Count));
+        using var list = ImRaii.Child("##multiModList", new Vector2(-1, -1));
+        foreach (var group in new[] { true, false })
+        {
+            foreach (var (directory, name) in multiModList)
+            {
+                if (multiModEnabled.Contains(directory) != group)
+                {
+                    continue;
+                }
+
+                if (multiModSearch.Length > 0 && !name.Contains(multiModSearch, StringComparison.OrdinalIgnoreCase) && !directory.Contains(multiModSearch, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var linkedAll = selection.All(p => p.Mods.Any(m => string.Equals(m.Directory, directory, StringComparison.OrdinalIgnoreCase)));
+                using (ImRaii.PushColor(ImGuiCol.Text, UiKit.Good, group))
+                {
+                    if (!ImGui.Selectable(name + "##" + directory, linkedAll) || linkedAll)
+                    {
+                        continue;
+                    }
+                }
+
+                var captured = service.CaptureCurrent(directory, name) ?? new WardrobeMod { Directory = directory, Name = name };
+                var added = 0;
+                foreach (var piece in selection)
+                {
+                    if (piece.Mods.Any(m => string.Equals(m.Directory, directory, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
+
+                    piece.Mods.Add(new WardrobeMod
+                    {
+                        Directory = captured.Directory,
+                        Name = captured.Name,
+                        Priority = captured.Priority,
+                        Settings = captured.Settings.ToDictionary(s => s.Key, s => new List<string>(s.Value)),
+                    });
+                    added++;
+                }
+
+                plugin.SaveConfiguration();
+                SetStatus(Loc.T("Pieces.MultiModAdded", name, added), false);
+                ImGui.CloseCurrentPopup();
+            }
+        }
     }
 
     private void StartDraftFromPieces(List<WardrobePiece> pieces)
@@ -1058,6 +1818,19 @@ internal sealed class WardrobeTab
             previewCache.Remove(piece.Id);
         }
 
+        using (ImRaii.Disabled(plugin.Screenshots.Pending))
+        {
+            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.CameraRetro, photoPiece == piece.Id ? Loc.T("Pieces.PhotoRunning") : Loc.T("Pieces.Photo"), null, null, null, new Vector2(-1, 0)))
+            {
+                TakePhoto(piece);
+            }
+        }
+
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+        {
+            ImGui.SetTooltip(Loc.T("Pieces.PhotoTooltip"));
+        }
+
         ImGui.Spacing();
         ImGui.SetNextItemWidth(-1);
         var name = piece.Name;
@@ -1083,6 +1856,7 @@ internal sealed class WardrobeTab
         DrawStains(piece);
 
         UiKit.Section(Loc.T("Pieces.ModsHeader"));
+        DrawVariantControls(piece);
         DrawMods(piece);
 
         ImGui.Spacing();
@@ -1331,6 +2105,92 @@ internal sealed class WardrobeTab
         return ImGui.Selectable(name + id, selectedRow);
     }
 
+    private List<(WardrobeMod Mod, int Count, string With)> ModSuggestions(WardrobePiece piece)
+    {
+        var result = new Dictionary<string, (WardrobeMod Mod, int Count, string With)>(StringComparer.OrdinalIgnoreCase);
+        if (piece.Mods.Count == 0)
+        {
+            return new List<(WardrobeMod, int, string)>();
+        }
+
+        var mine = new HashSet<string>(piece.Mods.Select(m => m.Directory), StringComparer.OrdinalIgnoreCase);
+        foreach (var other in Pieces)
+        {
+            if (other.Id == piece.Id)
+            {
+                continue;
+            }
+
+            var shared = other.Mods.FirstOrDefault(m => mine.Contains(m.Directory));
+            if (shared == null)
+            {
+                continue;
+            }
+
+            foreach (var mod in other.Mods)
+            {
+                if (mine.Contains(mod.Directory))
+                {
+                    continue;
+                }
+
+                result[mod.Directory] = result.TryGetValue(mod.Directory, out var entry)
+                    ? (entry.Mod, entry.Count + 1, entry.With)
+                    : (mod, 1, shared.Name);
+            }
+        }
+
+        return result.Values.OrderByDescending(r => r.Count).ThenBy(r => r.Mod.Name, StringComparer.OrdinalIgnoreCase).Take(4).ToList();
+    }
+
+    private void DrawModSuggestions(WardrobePiece piece)
+    {
+        var suggestions = ModSuggestions(piece);
+        if (suggestions.Count == 0)
+        {
+            return;
+        }
+
+        ImGui.Spacing();
+        using (ImRaii.PushColor(ImGuiCol.Text, UiKit.Warn))
+        using (ImRaii.PushFont(UiBuilder.IconFont))
+        {
+            ImGui.TextUnformatted(FontAwesomeIcon.Lightbulb.ToIconString());
+        }
+
+        ImGui.SameLine();
+        ImGui.TextWrapped(Loc.T("Pieces.SuggestHeader"));
+        foreach (var (mod, count, with) in suggestions)
+        {
+            using var id = ImRaii.PushId("sugg" + mod.Directory);
+            if (ImGuiComponents.IconButton(FontAwesomeIcon.Plus))
+            {
+                piece.Mods.Add(new WardrobeMod
+                {
+                    Directory = mod.Directory,
+                    Name = mod.Name,
+                    Priority = mod.Priority,
+                    Settings = mod.Settings.ToDictionary(s => s.Key, s => new List<string>(s.Value)),
+                });
+                plugin.SaveConfiguration();
+                SetStatus(Loc.T("Pieces.SuggestAdded", mod.Name), false);
+            }
+
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip(Loc.T("Pieces.SuggestTooltip", mod.Name, with, count));
+            }
+
+            ImGui.SameLine();
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted(Ellipsize(mod.Name, ImGui.GetContentRegionAvail().X - 50f * S));
+            ImGui.SameLine();
+            ImGui.TextDisabled("×" + count);
+        }
+
+        ImGui.Spacing();
+    }
+
     private void DrawMods(WardrobePiece piece)
     {
         if (!service.PenumbraAvailable)
@@ -1390,6 +2250,8 @@ internal sealed class WardrobeTab
             piece.Mods.Remove(remove);
             plugin.SaveConfiguration();
         }
+
+        DrawModSuggestions(piece);
 
         if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Link, Loc.T("Pieces.LinkMod"), null, null, null, new Vector2(-1, 0)))
         {

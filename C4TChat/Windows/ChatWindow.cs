@@ -68,6 +68,15 @@ internal sealed class ChatWindow : Window
     private int historyBrowseIndex = -1;
 
     private bool pendingSnippetExpand;
+    private bool pendingChannelPrefix;
+    private (ChatChannel Channel, int Number)? prefixSwitch;
+    private SecondaryChatWindow? splitPane;
+
+    internal Vector2 LastWindowPos { get; private set; }
+
+    internal Vector2 LastWindowSize { get; private set; }
+
+    internal long LastDrawTick { get; private set; }
     private bool pendingTab;
     private int completionStart = -1;
     private int completionEnd = -1;
@@ -268,6 +277,10 @@ internal sealed class ChatWindow : Window
 
     public override void Draw()
     {
+        LastWindowPos = ImGui.GetWindowPos();
+        LastWindowSize = ImGui.GetWindowSize();
+        LastDrawTick = Environment.TickCount64;
+
         if (!plugin.Configuration.ShowPerformanceOverlay)
         {
             DrawCore();
@@ -467,12 +480,14 @@ internal sealed class ChatWindow : Window
         var windowPos = ImGui.GetWindowPos();
         var windowSize = ImGui.GetWindowSize();
         var logTop = ImGui.GetCursorScreenPos().Y;
+        var splitTab = SplitViewTab(config, windowSize.X);
+        var mainLogWidth = splitTab != null ? MathF.Round(windowSize.X * Math.Clamp(config.SplitViewRatio, 0.25f, 0.75f)) : windowSize.X;
         ImGui.PushClipRect(windowPos, windowPos + windowSize, false);
         ImGui.SetCursorScreenPos(new Vector2(windowPos.X, logTop));
         using (ImRaii.PushColor(ImGuiCol.ChildBg, C4tTheme.LogBackground(config)))
         using (ImRaii.PushStyle(ImGuiStyleVar.WindowPadding, new Vector2(16f, 6f) * ImGuiHelpers.GlobalScale)
                    .Push(ImGuiStyleVar.ChildBorderSize, 0f))
-        using (ImRaii.Child("##chatLogScroll", new Vector2(windowSize.X, -(composeAreaHeight + SplitterHeight)), true, ImGuiWindowFlags.AlwaysVerticalScrollbar))
+        using (ImRaii.Child("##chatLogScroll", new Vector2(mainLogWidth, -(composeAreaHeight + SplitterHeight)), true, ImGuiWindowFlags.AlwaysVerticalScrollbar))
         {
             ImGui.SetScrollX(0f);
             C4tTheme.DrawWatermark(plugin);
@@ -494,6 +509,11 @@ internal sealed class ChatWindow : Window
             {
                 ImGui.Unindent(extraInset);
             }
+        }
+
+        if (splitTab != null)
+        {
+            DrawSplitPane(config, splitTab, windowSize.X - mainLogWidth);
         }
 
         var logBottom = ImGui.GetItemRectMax().Y;
@@ -552,6 +572,12 @@ internal sealed class ChatWindow : Window
             }
 
             inputBoxBottom = ImGui.GetItemRectMax().Y;
+        }
+
+        if (prefixSwitch is { } switchTo)
+        {
+            prefixSwitch = null;
+            ApplyChannelPrefix(config, state, switchTo.Channel, switchTo.Number);
         }
 
         var inputMin = ImGui.GetItemRectMin();
@@ -622,6 +648,44 @@ internal sealed class ChatWindow : Window
         measuredFooterHeight = MathF.Ceiling(Math.Max(0f, ImGui.GetCursorScreenPos().Y - inputBoxBottom) + FooterBottomPaddingPx);
 
         DrawSendingOverlay();
+    }
+
+    private ChatTab? SplitViewTab(Configuration config, float windowWidth)
+    {
+        if (!config.SplitViewEnabled || config.SplitViewTabId is not { } id || windowWidth < 420f * ImGuiHelpers.GlobalScale)
+        {
+            return null;
+        }
+
+        var tab = config.ChatTabs.Find(t => t.Id == id);
+        if (tab == null)
+        {
+            return null;
+        }
+
+        var showingFixedTab = string.IsNullOrEmpty(activeWhisperTabTarget) && !noviceNetworkTabActive && loadedHistoryEntries == null;
+        return showingFixedTab && activeTabId == id ? null : tab;
+    }
+
+    private void DrawSplitPane(Configuration config, ChatTab tab, float width)
+    {
+        var scale = ImGuiHelpers.GlobalScale;
+        var height = ImGui.GetItemRectSize().Y;
+        ImGui.SameLine(0f, 0f);
+        splitPane ??= new SecondaryChatWindow(plugin, () => { });
+        splitPane.DrawEmbeddedPane(config, tab, new Vector2(width, height));
+        fixedTabUnreadCounts.Remove(tab.Id);
+
+        var paneMin = ImGui.GetItemRectMin();
+        var drawList = ImGui.GetWindowDrawList();
+        drawList.AddLine(paneMin, paneMin + new Vector2(0f, height), ImGui.GetColorU32(ImGuiCol.Separator), 1.5f * scale);
+
+        var label = tab.Name;
+        var labelSize = ImGui.CalcTextSize(label);
+        var pad = new Vector2(6f, 2f) * scale;
+        var labelPos = new Vector2(paneMin.X + width - labelSize.X - (24f * scale), paneMin.Y + (4f * scale));
+        drawList.AddRectFilled(labelPos - pad, labelPos + labelSize + pad, ImGui.GetColorU32(ImGuiCol.WindowBg, 0.85f), 4f * scale);
+        drawList.AddText(labelPos, ImGui.GetColorU32(C4tTheme.ActiveMarkerColor(config)), label);
     }
 
     private void DrawSplitter(Configuration config, float minComposeAreaHeight)
@@ -732,7 +796,7 @@ internal sealed class ChatWindow : Window
 
     private void DrawWhisperChannelMenu(CharacterState state)
     {
-        using var menu = AccentMenu(Loc.T("Channel.Whisper"), plugin.Configuration);
+        using var menu = AccentMenu(Loc.T("Channel.Whisper"), plugin.Configuration, icon: FontAwesomeIcon.CommentDots);
         if (!menu.Success)
         {
             return;
@@ -1031,12 +1095,12 @@ internal sealed class ChatWindow : Window
         {
             if (noviceNetworkPopup.Success)
             {
-                if (MenuItem(Loc.T("NoviceNetwork.Join"), config))
+                if (MenuItem(Loc.T("NoviceNetwork.Join"), config, icon: FontAwesomeIcon.SignInAlt))
                 {
                     NoviceNetworkService.Connect(plugin.Log);
                 }
 
-                if (MenuItem(Loc.T("NoviceNetwork.Leave"), config))
+                if (MenuItem(Loc.T("NoviceNetwork.Leave"), config, icon: FontAwesomeIcon.SignOutAlt))
                 {
                     NoviceNetworkService.Disconnect(plugin.Log);
                 }
@@ -2461,40 +2525,40 @@ internal sealed class ChatWindow : Window
 
     private void DrawPlayerMenuItems(ChatLogEntry entry, Configuration config)
     {
-        if (MenuItem(Loc.T("ChatLog.InvitePartyAction"), config))
+        if (MenuItem(Loc.T("ChatLog.InvitePartyAction"), config, icon: FontAwesomeIcon.UserPlus))
         {
             plugin.InviteToParty(entry.Sender, entry.SenderWorld, entry.ContentId);
         }
 
-        if (MenuItem(Loc.T("ChatLog.TargetAction"), config))
+        if (MenuItem(Loc.T("ChatLog.TargetAction"), config, icon: FontAwesomeIcon.Crosshairs))
         {
             plugin.TargetPlayer(entry.Sender, entry.SenderWorld);
         }
 
-        if (MenuItem(Loc.T("ChatLog.AdventurerPlateAction"), config))
+        if (MenuItem(Loc.T("ChatLog.AdventurerPlateAction"), config, icon: FontAwesomeIcon.AddressCard))
         {
             plugin.OpenAdventurerPlate(entry.Sender, entry.SenderWorld, entry.ContentId);
         }
 
         if (config.EstateTeleportContextMenuEnabled && plugin.IsFriend(entry.Sender, entry.SenderWorld)
-            && MenuItem(Loc.T("ChatLog.EstateTeleportAction"), config))
+            && MenuItem(Loc.T("ChatLog.EstateTeleportAction"), config, icon: FontAwesomeIcon.Home))
         {
             plugin.TriggerEstateTeleport(entry.Sender, entry.SenderWorld);
         }
 
-        if (MenuItem(Loc.T("ChatLog.InviteNoviceNetworkAction"), config))
+        if (MenuItem(Loc.T("ChatLog.InviteNoviceNetworkAction"), config, icon: FontAwesomeIcon.Seedling))
         {
             plugin.InviteToNoviceNetwork(entry.Sender, entry.SenderWorld);
         }
 
         ImGui.Separator();
 
-        if (MenuItem(Loc.T(plugin.IsFavorite(entry) ? "ChatLog.RemoveFavorite" : "ChatLog.AddFavorite"), plugin.Configuration))
+        if (MenuItem(Loc.T(plugin.IsFavorite(entry) ? "ChatLog.RemoveFavorite" : "ChatLog.AddFavorite"), plugin.Configuration, icon: FontAwesomeIcon.Heart))
         {
             plugin.ToggleFavorite(entry);
         }
 
-        if (MenuItem(Loc.T(plugin.GetPlayerNote(entry) != null ? "ChatLog.EditNoteAction" : "ChatLog.AddNoteAction"), plugin.Configuration))
+        if (MenuItem(Loc.T(plugin.GetPlayerNote(entry) != null ? "ChatLog.EditNoteAction" : "ChatLog.AddNoteAction"), plugin.Configuration, icon: FontAwesomeIcon.StickyNote))
         {
             noteEditorKey = entry.SenderKey;
             noteEditorText = plugin.GetPlayerNote(entry) ?? string.Empty;
@@ -2504,7 +2568,7 @@ internal sealed class ChatWindow : Window
 
     private void DrawBlockMenuItems(ChatLogEntry entry)
     {
-        if (MenuItem(Loc.T("ChatLog.HideInChatAction"), plugin.Configuration))
+        if (MenuItem(Loc.T("ChatLog.HideInChatAction"), plugin.Configuration, icon: FontAwesomeIcon.EyeSlash))
         {
             plugin.HidePlayer(entry);
         }
@@ -2514,14 +2578,14 @@ internal sealed class ChatWindow : Window
             ImGui.SetTooltip(Loc.T("ChatLog.HideInChatTooltip"));
         }
 
-        if (MenuItem(Loc.T("ChatLog.AddToBlacklistAction"), plugin.Configuration))
+        if (MenuItem(Loc.T("ChatLog.AddToBlacklistAction"), plugin.Configuration, icon: FontAwesomeIcon.Ban))
         {
             plugin.AddToBlacklist(entry.Sender, entry.SenderWorld);
         }
 
         using (ImRaii.Disabled(entry.AccountId == 0))
         {
-            if (MenuItem(Loc.T("ChatLog.AddToMuteListAction"), plugin.Configuration))
+            if (MenuItem(Loc.T("ChatLog.AddToMuteListAction"), plugin.Configuration, icon: FontAwesomeIcon.VolumeMute))
             {
                 plugin.AddToMuteList(entry.Sender, entry.SenderWorld, entry.ContentId, entry.AccountId);
             }
@@ -2535,22 +2599,22 @@ internal sealed class ChatWindow : Window
 
     private void DrawMessageMenuItems(ChatLogEntry entry, bool includeReply)
     {
-        if (includeReply && Plugin.CanReplyIn(entry.ChatType) && MenuItem(Loc.T("ChatLog.ReplyAction"), plugin.Configuration))
+        if (includeReply && Plugin.CanReplyIn(entry.ChatType) && MenuItem(Loc.T("ChatLog.ReplyAction"), plugin.Configuration, icon: FontAwesomeIcon.Reply))
         {
             plugin.ReplyTo(entry);
         }
 
-        if (MenuItem(Loc.T("ChatLog.CopyMessage"), plugin.Configuration))
+        if (MenuItem(Loc.T("ChatLog.CopyMessage"), plugin.Configuration, icon: FontAwesomeIcon.Copy))
         {
             ImGui.SetClipboardText($"{entry.Sender}: {entry.Text}");
         }
 
-        if (MenuItem(Loc.T(plugin.IsBookmarked(entry) ? "ChatLog.RemoveBookmark" : "ChatLog.AddBookmark"), plugin.Configuration))
+        if (MenuItem(Loc.T(plugin.IsBookmarked(entry) ? "ChatLog.RemoveBookmark" : "ChatLog.AddBookmark"), plugin.Configuration, icon: FontAwesomeIcon.Bookmark))
         {
             plugin.ToggleBookmark(entry);
         }
 
-        if (MenuItem(Loc.T("ChatLog.ShowBookmarks"), plugin.Configuration))
+        if (MenuItem(Loc.T("ChatLog.ShowBookmarks"), plugin.Configuration, icon: FontAwesomeIcon.Bookmark))
         {
             plugin.ToggleBookmarksWindow();
         }
@@ -2576,50 +2640,62 @@ internal sealed class ChatWindow : Window
 
             var name = ItemLinkName(entry.Payloads, i, item);
             shown++;
-            if (shown == 1)
+            var flat = plugin.Configuration.FlatContextMenu;
+            if (shown == 1 && !flat)
             {
                 ImGui.Separator();
             }
 
-            using var itemMenu = AccentMenu(Loc.T("ChatLog.ItemMenu", SafeLabel(name)) + "##item" + i, plugin.Configuration);
-            if (!itemMenu.Success)
+            if (flat)
             {
+                DrawMenuSectionHeader(Loc.T("ChatLog.ItemMenu", SafeLabel(name)), FontAwesomeIcon.Box, plugin.Configuration);
+                using var itemId = ImRaii.PushId("itemActions" + i);
+                DrawItemActions(entry, item, name);
                 continue;
             }
 
-            if (AccentMenuItem(Loc.T("ChatLog.ItemRelink"), false, plugin.Configuration))
+            using var itemMenu = AccentMenu(Loc.T("ChatLog.ItemMenu", SafeLabel(name)) + "##item" + i, plugin.Configuration, icon: FontAwesomeIcon.Box);
+            if (itemMenu.Success)
             {
-                var state = plugin.GetCharacterState();
-                InsertMarkerAtCursor(state, MessageMarkerEncoder.BuildItemMarker(name, item.ItemId, item.Kind) + " ");
-                pendingFocusInput = true;
+                DrawItemActions(entry, item, name);
             }
+        }
+    }
 
-            if (ImGui.IsItemHovered())
-            {
-                ImGui.SetTooltip(Loc.T("ChatLog.ItemRelinkTooltip"));
-            }
+    private void DrawItemActions(ChatLogEntry entry, Dalamud.Game.Text.SeStringHandling.Payloads.ItemPayload item, string name)
+    {
+        if (MenuItem(Loc.T("ChatLog.ItemRelink"), plugin.Configuration, icon: FontAwesomeIcon.Link))
+        {
+            var state = plugin.GetCharacterState();
+            InsertMarkerAtCursor(state, MessageMarkerEncoder.BuildItemMarker(name, item.ItemId, item.Kind) + " ");
+            pendingFocusInput = true;
+        }
 
-            ImGui.Separator();
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(Loc.T("ChatLog.ItemRelinkTooltip"));
+        }
 
-            if (AccentMenuItem(Loc.T("ChatLog.ItemFind"), false, plugin.Configuration))
-            {
-                plugin.HandleChatLinkClicked(item, entry.Payloads);
-            }
+        ImGui.Separator();
 
-            if (AccentMenuItem(Loc.T("ChatLog.ItemUniversalis"), false, plugin.Configuration))
-            {
-                OpenUrl("https://universalis.app/market/" + item.ItemId, plugin);
-            }
+        if (MenuItem(Loc.T("ChatLog.ItemFind"), plugin.Configuration, icon: FontAwesomeIcon.Search))
+        {
+            plugin.HandleChatLinkClicked(item, entry.Payloads!);
+        }
 
-            if (AccentMenuItem(Loc.T("ChatLog.ItemGarland"), false, plugin.Configuration))
-            {
-                OpenUrl("https://www.garlandtools.org/db/#item/" + item.ItemId, plugin);
-            }
+        if (MenuItem(Loc.T("ChatLog.ItemUniversalis"), plugin.Configuration, icon: FontAwesomeIcon.ChartLine))
+        {
+            OpenUrl("https://universalis.app/market/" + item.ItemId, plugin);
+        }
 
-            if (AccentMenuItem(Loc.T("ChatLog.ItemCopyName"), false, plugin.Configuration))
-            {
-                ImGui.SetClipboardText(name);
-            }
+        if (MenuItem(Loc.T("ChatLog.ItemGarland"), plugin.Configuration, icon: FontAwesomeIcon.Book))
+        {
+            OpenUrl("https://www.garlandtools.org/db/#item/" + item.ItemId, plugin);
+        }
+
+        if (MenuItem(Loc.T("ChatLog.ItemCopyName"), plugin.Configuration, icon: FontAwesomeIcon.Clipboard))
+        {
+            ImGui.SetClipboardText(name);
         }
     }
 
@@ -3144,47 +3220,64 @@ internal sealed class ChatWindow : Window
                 ImGui.TextDisabled(plugin.GetNickname(entry) is { } nick ? $"{nick} ({whisperTarget})" : whisperTarget);
                 ImGui.Separator();
 
-                if (MenuItem(Loc.T("ChatLog.WhisperAction"), config))
+                if (MenuItem(Loc.T("ChatLog.WhisperAction"), config, icon: FontAwesomeIcon.CommentDots))
                 {
                     OpenWhisperTabWithHistory(whisperTarget);
                 }
 
-                if (Plugin.CanReplyIn(entry.ChatType) && MenuItem(Loc.T("ChatLog.ReplyAction"), config))
+                if (Plugin.CanReplyIn(entry.ChatType) && MenuItem(Loc.T("ChatLog.ReplyAction"), config, icon: FontAwesomeIcon.Reply))
                 {
                     plugin.ReplyTo(entry);
                 }
 
-                if (MenuItem(Loc.T("ChatLog.PlayerCardAction"), config))
+                if (MenuItem(Loc.T("ChatLog.PlayerCardAction"), config, icon: FontAwesomeIcon.IdCard))
                 {
                     playerCard.Open(entry);
                 }
 
-                using (var playerMenu = AccentMenu(Loc.T("ChatLog.PlayerMenu"), plugin.Configuration))
+                if (config.FlatContextMenu)
                 {
-                    if (playerMenu.Success)
+                    DrawMenuSectionHeader(Loc.T("ChatLog.PlayerMenu"), FontAwesomeIcon.User, config);
+                    DrawPlayerMenuItems(entry, config);
+                    DrawMenuSectionHeader(Loc.T("ChatLog.BlockFunctionsMenu"), FontAwesomeIcon.ShieldAlt, config);
+                    DrawBlockMenuItems(entry);
+                    if (MenuItem(Loc.T("Report.Action"), config, icon: FontAwesomeIcon.Flag))
                     {
-                        DrawPlayerMenuItems(entry, config);
+                        plugin.OpenReport(entry.Sender, entry.SenderWorld, entry.Text);
                     }
-                }
 
-                using (var blockMenu = AccentMenu(Loc.T("ChatLog.BlockFunctionsMenu"), plugin.Configuration))
+                    DrawMenuSectionHeader(Loc.T("ChatLog.MessageMenu"), FontAwesomeIcon.CommentAlt, config);
+                    DrawMessageMenuItems(entry, includeReply: false);
+                }
+                else
                 {
-                    if (blockMenu.Success)
+                    using (var playerMenu = AccentMenu(Loc.T("ChatLog.PlayerMenu"), plugin.Configuration, icon: FontAwesomeIcon.User))
                     {
-                        DrawBlockMenuItems(entry);
-                        if (MenuItem(Loc.T("Report.Action"), config))
+                        if (playerMenu.Success)
                         {
-                            plugin.OpenReport(entry.Sender, entry.SenderWorld, entry.Text);
+                            DrawPlayerMenuItems(entry, config);
                         }
                     }
-                }
 
-                ImGui.Separator();
-                using (var messageMenu = AccentMenu(Loc.T("ChatLog.MessageMenu"), plugin.Configuration))
-                {
-                    if (messageMenu.Success)
+                    using (var blockMenu = AccentMenu(Loc.T("ChatLog.BlockFunctionsMenu"), plugin.Configuration, icon: FontAwesomeIcon.ShieldAlt))
                     {
-                        DrawMessageMenuItems(entry, includeReply: false);
+                        if (blockMenu.Success)
+                        {
+                            DrawBlockMenuItems(entry);
+                            if (MenuItem(Loc.T("Report.Action"), config, icon: FontAwesomeIcon.Flag))
+                            {
+                                plugin.OpenReport(entry.Sender, entry.SenderWorld, entry.Text);
+                            }
+                        }
+                    }
+
+                    ImGui.Separator();
+                    using (var messageMenu = AccentMenu(Loc.T("ChatLog.MessageMenu"), plugin.Configuration, icon: FontAwesomeIcon.CommentAlt))
+                    {
+                        if (messageMenu.Success)
+                        {
+                            DrawMessageMenuItems(entry, includeReply: false);
+                        }
                     }
                 }
             }
@@ -3307,6 +3400,11 @@ internal sealed class ChatWindow : Window
                 pendingSnippetExpand = true;
             }
 
+            if (data.EventChar == ' ' && plugin.Configuration.ChannelPrefixSwitch)
+            {
+                pendingChannelPrefix = true;
+            }
+
             return 0;
         }
 
@@ -3314,6 +3412,12 @@ internal sealed class ChatWindow : Window
         {
             pendingSnippetExpand = false;
             TryExpandSnippetBeforeCursor(ref data, FindSnippetByShortcut);
+        }
+
+        if (pendingChannelPrefix)
+        {
+            pendingChannelPrefix = false;
+            TrySwitchChannelPrefix(ref data);
         }
 
         if (pendingTab)
@@ -3362,6 +3466,112 @@ internal sealed class ChatWindow : Window
         selectionEnd = ByteOffsetToCharIndex(data, data.SelectionEnd);
         cursorPos = ByteOffsetToCharIndex(data, data.CursorPos);
         return 0;
+    }
+
+    private unsafe void TrySwitchChannelPrefix(ref ImGuiInputTextCallbackData data)
+    {
+        if (!string.IsNullOrEmpty(activeWhisperTabTarget) || noviceNetworkTabActive)
+        {
+            return;
+        }
+
+        var cursorBytes = Math.Clamp(data.CursorPos, 0, data.BufTextLen);
+        if (cursorBytes < 3)
+        {
+            return;
+        }
+
+        var before = Encoding.UTF8.GetString(data.Buf, cursorBytes);
+        if (before[0] != '/' || before[^1] != ' ' || before.IndexOf(' ') != before.Length - 1)
+        {
+            return;
+        }
+
+        if (ParseChannelPrefix(before[1..^1].ToLowerInvariant()) is not { } target)
+        {
+            return;
+        }
+
+        if (target.Channel == ChatChannel.Whisper && string.IsNullOrEmpty(plugin.LastIncomingWhisperFrom))
+        {
+            return;
+        }
+
+        data.DeleteChars(0, cursorBytes);
+        data.SelectionStart = data.CursorPos;
+        data.SelectionEnd = data.CursorPos;
+        prefixSwitch = target;
+    }
+
+    private static (ChatChannel Channel, int Number)? ParseChannelPrefix(string command)
+    {
+        switch (command)
+        {
+            case "s":
+            case "say":
+                return (ChatChannel.Say, 0);
+            case "p":
+            case "party":
+                return (ChatChannel.Party, 0);
+            case "a":
+            case "alliance":
+                return (ChatChannel.Alliance, 0);
+            case "fc":
+            case "freecompany":
+                return (ChatChannel.FreeCompany, 0);
+            case "sh":
+            case "shout":
+                return (ChatChannel.Shout, 0);
+            case "y":
+            case "yell":
+                return (ChatChannel.Yell, 0);
+            case "pvpteam":
+                return (ChatChannel.PvpTeam, 0);
+            case "r":
+            case "reply":
+                return (ChatChannel.Whisper, 0);
+        }
+
+        foreach (var (prefix, channel) in new[]
+                 {
+                     ("cwlinkshell", ChatChannel.CrossWorldLinkshell), ("cwl", ChatChannel.CrossWorldLinkshell),
+                     ("linkshell", ChatChannel.Linkshell), ("l", ChatChannel.Linkshell),
+                 })
+        {
+            if (command.Length == prefix.Length + 1 && command.StartsWith(prefix, StringComparison.Ordinal)
+                && command[^1] is >= '1' and <= '8')
+            {
+                return (channel, command[^1] - '0');
+            }
+        }
+
+        return null;
+    }
+
+    private void ApplyChannelPrefix(Configuration config, CharacterState state, ChatChannel channel, int number)
+    {
+        if (channel == ChatChannel.Whisper)
+        {
+            if (plugin.LastIncomingWhisperFrom is { Length: > 0 } replyTo)
+            {
+                plugin.OpenWhisperTab(replyTo);
+                pendingFocusInput = true;
+            }
+
+            return;
+        }
+
+        if (channel == ChatChannel.Linkshell)
+        {
+            state.LinkshellNumber = number;
+        }
+        else if (channel == ChatChannel.CrossWorldLinkshell)
+        {
+            state.CrossWorldLinkshellNumber = number;
+        }
+
+        SelectChannel(config, state, channel);
+        SaveChannelSelection(config.ChatTabs.Find(t => t.Id == activeTabId), state);
     }
 
     private List<string> RecallHistory()
@@ -3465,7 +3675,7 @@ internal sealed class ChatWindow : Window
         }
         else if (autoTranslateBrowseGroup is { } browseGroup)
         {
-            if (MenuItem(Loc.T("Compose.AutoTranslateBack"), plugin.Configuration))
+            if (MenuItem(Loc.T("Compose.AutoTranslateBack"), plugin.Configuration, icon: FontAwesomeIcon.ArrowLeft))
             {
                 autoTranslateBrowseGroup = null;
             }
@@ -3923,25 +4133,25 @@ internal sealed class ChatWindow : Window
             return;
         }
 
-        if (MenuItem(Loc.T("Compose.WrapEmote"), plugin.Configuration))
+        if (MenuItem(Loc.T("Compose.WrapEmote"), plugin.Configuration, icon: FontAwesomeIcon.TheaterMasks))
         {
             WrapSelection("*", "*");
             ImGui.CloseCurrentPopup();
         }
 
-        if (MenuItem(Loc.T("Compose.WrapOoc"), plugin.Configuration))
+        if (MenuItem(Loc.T("Compose.WrapOoc"), plugin.Configuration, icon: FontAwesomeIcon.Comments))
         {
             WrapSelection("((", "))");
             ImGui.CloseCurrentPopup();
         }
 
-        if (MenuItem(Loc.T("Compose.AutoTranslate"), plugin.Configuration))
+        if (MenuItem(Loc.T("Compose.AutoTranslate"), plugin.Configuration, icon: FontAwesomeIcon.Language))
         {
             pendingAutoTranslatePopup = true;
             ImGui.CloseCurrentPopup();
         }
 
-        if (MenuItem(Loc.T("Compose.InsertMapFlag"), plugin.Configuration))
+        if (MenuItem(Loc.T("Compose.InsertMapFlag"), plugin.Configuration, icon: FontAwesomeIcon.MapMarkedAlt))
         {
             if (plugin.HasCurrentMapFlag())
             {
@@ -3953,7 +4163,7 @@ internal sealed class ChatWindow : Window
 
         ImGui.Separator();
 
-        using (var snippetsMenu = AccentMenu(Loc.T("Compose.Snippets"), plugin.Configuration))
+        using (var snippetsMenu = AccentMenu(Loc.T("Compose.Snippets"), plugin.Configuration, icon: FontAwesomeIcon.FileAlt))
         {
             if (snippetsMenu.Success)
             {
@@ -3961,7 +4171,7 @@ internal sealed class ChatWindow : Window
             }
         }
 
-        using (var historyMenu = AccentMenu(Loc.T("Compose.History"), plugin.Configuration))
+        using (var historyMenu = AccentMenu(Loc.T("Compose.History"), plugin.Configuration, icon: FontAwesomeIcon.History))
         {
             if (historyMenu.Success)
             {
@@ -3971,7 +4181,7 @@ internal sealed class ChatWindow : Window
 
         ImGui.Separator();
 
-        if (MenuItem(Loc.T("Compose.Copy"), plugin.Configuration))
+        if (MenuItem(Loc.T("Compose.Copy"), plugin.Configuration, icon: FontAwesomeIcon.Copy))
         {
             ImGui.SetClipboardText(inputText);
             ImGui.CloseCurrentPopup();
@@ -4929,6 +5139,10 @@ internal sealed class ChatWindow : Window
         }
     }
 
+    internal int WhisperUnreadFor(string fullName, string name) =>
+        whisperUnreadCounts.GetValueOrDefault(fullName)
+        + (string.Equals(fullName, name, StringComparison.OrdinalIgnoreCase) ? 0 : whisperUnreadCounts.GetValueOrDefault(name));
+
     internal void CloseWhisperTab(Configuration config, CharacterState state, string target)
     {
         state.RecentWhisperTargets.Remove(target);
@@ -4977,7 +5191,46 @@ internal sealed class ChatWindow : Window
 
     private const float StripTabIconGap = 6f;
 
-    internal static ImRaii.MenuDisposable AccentMenu(string label, Configuration config)
+    private static string IconGutter(string label, FontAwesomeIcon? icon) =>
+        icon == null ? label : new string(' ', (int)MathF.Ceiling(ImGui.GetFontSize() * 1.45f / MathF.Max(1f, ImGui.CalcTextSize(" ").X))) + label;
+
+    private static void DrawMenuIcon(FontAwesomeIcon? icon, Vector2 min, Vector2 max, Vector4 color)
+    {
+        if (icon is not { } glyph)
+        {
+            return;
+        }
+
+        var text = glyph.ToIconString();
+        var size = ImGui.GetFontSize() * 0.9f;
+        Vector2 glyphSize;
+        using (ImRaii.PushFont(UiBuilder.IconFont))
+        {
+            glyphSize = ImGui.CalcTextSize(text) * (size / ImGui.GetFontSize());
+        }
+
+        var slot = ImGui.GetFontSize() * 1.2f;
+        var pos = new Vector2(min.X + ((slot - glyphSize.X) / 2f), min.Y + ((max.Y - min.Y - glyphSize.Y) / 2f));
+        ImGui.GetWindowDrawList().AddText(UiBuilder.IconFont, size, pos, ImGui.GetColorU32(color), text);
+    }
+
+    internal static void DrawMenuSectionHeader(string label, FontAwesomeIcon icon, Configuration config)
+    {
+        var scale = ImGuiHelpers.GlobalScale;
+        ImGui.Separator();
+        var accent = C4tTheme.ActiveMarkerColor(config);
+        var min = ImGui.GetCursorScreenPos();
+        var height = ImGui.GetTextLineHeight();
+        using (ImRaii.PushColor(ImGuiCol.Text, accent with { W = 0.85f }))
+        {
+            ImGui.TextUnformatted(IconGutter(label.ToUpperInvariant(), icon));
+        }
+
+        DrawMenuIcon(icon, min, min + new Vector2(0f, height), accent with { W = 0.85f });
+        ImGui.Dummy(new Vector2(1f, 1f * scale));
+    }
+
+    internal static ImRaii.MenuDisposable AccentMenu(string label, Configuration config, FontAwesomeIcon? icon = null)
     {
         var accent = C4tTheme.ActiveMarkerColor(config);
         var drawList = ImGui.GetWindowDrawList();
@@ -4988,8 +5241,10 @@ internal sealed class ChatWindow : Window
                    .Push(ImGuiCol.HeaderActive, accent with { W = 0.3f })
                    .Push(ImGuiCol.Header, accent with { W = 0.16f }))
         {
-            menu = ImRaii.Menu(label);
+            menu = ImRaii.Menu(IconGutter(label, icon));
         }
+
+        DrawMenuIcon(icon, min, max, accent);
 
         var pad = new Vector2(3f, 1f + (ImGui.GetStyle().ItemSpacing.Y / 2f)) * ImGuiHelpers.GlobalScale;
         if (menu.Success || ImGui.IsMouseHoveringRect(min - pad, max + pad))
@@ -5025,7 +5280,7 @@ internal sealed class ChatWindow : Window
         return clicked;
     }
 
-    internal static bool MenuItem(string label, Configuration config, Vector4? textColor = null, bool selected = false)
+    internal static bool MenuItem(string label, Configuration config, Vector4? textColor = null, bool selected = false, FontAwesomeIcon? icon = null)
     {
         var accent = C4tTheme.ActiveMarkerColor(config);
         bool clicked;
@@ -5034,8 +5289,10 @@ internal sealed class ChatWindow : Window
                    .Push(ImGuiCol.Header, accent with { W = 0.12f }))
         using (ImRaii.PushColor(ImGuiCol.Text, textColor ?? Vector4.Zero, textColor != null))
         {
-            clicked = ImGui.Selectable(label, selected);
+            clicked = ImGui.Selectable(IconGutter(label, icon), selected);
         }
+
+        DrawMenuIcon(icon, ImGui.GetItemRectMin(), ImGui.GetItemRectMax(), textColor ?? accent);
 
         if (ImGui.IsItemHovered())
         {
@@ -5485,6 +5742,16 @@ internal sealed class ChatWindow : Window
             plugin.SaveConfiguration();
         }
 
+        if (plugin.Configuration.SplitViewEnabled)
+        {
+            var isSplit = plugin.Configuration.SplitViewTabId == tab.Id;
+            if (ImGui.Checkbox(Loc.T("Split.ShowRight") + "##split" + tab.Id, ref isSplit))
+            {
+                plugin.Configuration.SplitViewTabId = isSplit ? tab.Id : null;
+                plugin.SaveConfiguration();
+            }
+        }
+
         DrawTabNotifyModeCombo(tab);
 
         DrawTabChannelMenu(tab);
@@ -5585,7 +5852,7 @@ internal sealed class ChatWindow : Window
 
     private void DrawTabChannelMenu(ChatTab tab)
     {
-        using var menu = AccentMenu(Loc.T("Tabs.ChannelsMenu", tab.IncludedChannels.Count) + "##channels" + tab.Id, plugin.Configuration);
+        using var menu = AccentMenu(Loc.T("Tabs.ChannelsMenu", tab.IncludedChannels.Count) + "##channels" + tab.Id, plugin.Configuration, icon: FontAwesomeIcon.ListUl);
         if (!menu.Success)
         {
             return;
@@ -5701,7 +5968,7 @@ internal sealed class ChatWindow : Window
         }
 
         var closeRequested = false;
-        if (MenuItem(Loc.T("Tabs.CloseConversation") + "##closeWhisper" + targetName, plugin.Configuration))
+        if (MenuItem(Loc.T("Tabs.CloseConversation") + "##closeWhisper" + targetName, plugin.Configuration, icon: FontAwesomeIcon.Times))
         {
             closeRequested = true;
             ImGui.CloseCurrentPopup();
@@ -5717,12 +5984,12 @@ internal sealed class ChatWindow : Window
             ImGui.Separator();
         }
 
-        if (MenuItem(Loc.T("ChatLog.AddToBlacklistAction") + "##blistWhisper" + targetName, plugin.Configuration))
+        if (MenuItem(Loc.T("ChatLog.AddToBlacklistAction") + "##blistWhisper" + targetName, plugin.Configuration, icon: FontAwesomeIcon.Ban))
         {
             plugin.AddToBlacklist(playerName, playerWorld);
         }
 
-        if (MenuItem(Loc.T("Report.Action") + "##reportWhisper" + targetName, plugin.Configuration))
+        if (MenuItem(Loc.T("Report.Action") + "##reportWhisper" + targetName, plugin.Configuration, icon: FontAwesomeIcon.Flag))
         {
             plugin.OpenReport(playerName, playerWorld, LastIncomingWhisper(playerName, playerWorld)?.Text);
         }

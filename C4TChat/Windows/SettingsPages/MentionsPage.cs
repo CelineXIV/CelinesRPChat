@@ -117,6 +117,30 @@ internal sealed class MentionsPage
             }
         }
 
+        var replyReminder = config.WhisperReplyReminder;
+        if (ImGui.Checkbox(Loc.T("Whisper.ReplyReminder"), ref replyReminder))
+        {
+            config.WhisperReplyReminder = replyReminder;
+            plugin.SaveConfiguration();
+        }
+
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(Loc.T("Whisper.ReplyReminderTooltip"));
+        }
+
+        if (replyReminder)
+        {
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(120f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
+            var minutes = config.WhisperReplyReminderMinutes;
+            if (ImGui.SliderInt("##replyReminderMinutes", ref minutes, 1, 60, Loc.T("Whisper.ReplyReminderMinutes")))
+            {
+                config.WhisperReplyReminderMinutes = minutes;
+                plugin.SaveConfiguration();
+            }
+        }
+
         var flashMention = config.FlashTaskbarOnMention;
         if (ImGui.Checkbox(Loc.T("Mentions.FlashOnMention"), ref flashMention))
         {

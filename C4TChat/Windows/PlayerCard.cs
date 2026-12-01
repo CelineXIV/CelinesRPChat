@@ -687,26 +687,26 @@ internal sealed class PlayerCard
             return;
         }
 
-        if (ChatWindow.MenuItem(Loc.T("PlayerCard.AvatarPick"), config))
+        if (ChatWindow.MenuItem(Loc.T("PlayerCard.AvatarPick"), config, icon: FontAwesomeIcon.Image))
         {
             PickCustomAvatar();
         }
 
         if (customFile != null)
         {
-            if (ChatWindow.MenuItem(Loc.T("Crop.Adjust"), config))
+            if (ChatWindow.MenuItem(Loc.T("Crop.Adjust"), config, icon: FontAwesomeIcon.Crop))
             {
                 plugin.OpenAvatarCrop(customFile, avatarKey);
             }
 
-            if (ChatWindow.MenuItem(Loc.T("PlayerCard.AvatarRemove"), config, new Vector4(1f, 0.55f, 0.5f, 1f)))
+            if (ChatWindow.MenuItem(Loc.T("PlayerCard.AvatarRemove"), config, new Vector4(1f, 0.55f, 0.5f, 1f), icon: FontAwesomeIcon.Trash))
             {
                 plugin.Avatars.DeleteCustom(customFile);
                 config.CustomAvatars.Remove(avatarKey);
                 plugin.SaveConfiguration();
             }
         }
-        else if (config.LodestoneAvatars && ChatWindow.MenuItem(Loc.T("PlayerCard.AvatarReload"), config))
+        else if (config.LodestoneAvatars && ChatWindow.MenuItem(Loc.T("PlayerCard.AvatarReload"), config, icon: FontAwesomeIcon.Redo))
         {
             plugin.Avatars.ForgetLodestone(avatarKey);
         }

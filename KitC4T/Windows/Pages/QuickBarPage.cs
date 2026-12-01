@@ -16,7 +16,7 @@ internal sealed class QuickBarPage
     public void Draw()
     {
         var config = plugin.Configuration;
-        UiKit.PageHeader(FontAwesomeIcon.Bolt, Loc.T("Nav.QuickBar"), Loc.T("QuickBar.Description"));
+        UiKit.Hint(Loc.T("QuickBar.Description"));
 
         var enabled = config.QuickBarEnabled;
         if (UiKit.Toggle(Loc.T("QuickBar.EnableCheckbox") + "##qbEnable", ref enabled))
@@ -52,6 +52,39 @@ internal sealed class QuickBarPage
 
             var pinned = config.Macros.FindAll(m => m.ShowInQuickBar).Count;
             UiKit.Hint(Loc.T("QuickBar.ButtonsHint", pinned));
+        }
+
+        UiKit.Section(Loc.T("QuickBar.ShortcutsHeader"));
+        UiKit.Hint(Loc.T("QuickBar.ShortcutsHint"));
+        foreach (var shortcut in KitC4T.Windows.QuickShortcuts.All)
+        {
+            var on = config.QuickBarShortcuts.Contains(shortcut.Key);
+            using (ImRaii.PushFont(UiBuilder.IconFont))
+            {
+                ImGui.AlignTextToFramePadding();
+                ImGui.TextColored(UiKit.Accent, shortcut.Icon.ToIconString());
+            }
+
+            ImGui.SameLine(32f * UiKit.Scale);
+            if (ImGui.Checkbox(KitC4T.Windows.QuickShortcuts.Label(shortcut) + "##qs" + shortcut.Key, ref on))
+            {
+                if (on)
+                {
+                    config.QuickBarShortcuts.Add(shortcut.Key);
+                }
+                else
+                {
+                    config.QuickBarShortcuts.Remove(shortcut.Key);
+                }
+
+                plugin.SaveConfiguration();
+            }
+
+            if (shortcut.Command.Length > 0)
+            {
+                ImGui.SameLine();
+                ImGui.TextDisabled(shortcut.Command);
+            }
         }
 
         UiKit.Section(Loc.T("QuickBar.LookHeader"));

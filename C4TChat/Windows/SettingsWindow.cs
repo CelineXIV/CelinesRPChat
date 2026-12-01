@@ -24,6 +24,7 @@ internal enum SettingsPage
     Fonts,
     FileLog,
     WhisperContacts,
+    Friends,
     WebClient,
     Backup,
     Info,
@@ -44,6 +45,7 @@ internal sealed class SettingsWindow : Window
     private readonly FontsPage fontsPage;
     private readonly FileLogPage fileLogPage;
     private readonly WhisperContactsPage whisperContactsPage;
+    private readonly FriendsPage friendsPage;
     private readonly WebClientPage webClientPage;
     private readonly InfoPage infoPage;
     private SettingsPage currentPage = SettingsPage.General;
@@ -72,6 +74,7 @@ internal sealed class SettingsWindow : Window
         fontsPage = new FontsPage(plugin);
         fileLogPage = new FileLogPage(plugin);
         whisperContactsPage = new WhisperContactsPage(plugin);
+        friendsPage = new FriendsPage(plugin);
         webClientPage = new WebClientPage(plugin);
         infoPage = new InfoPage(plugin);
     }
@@ -146,6 +149,7 @@ internal sealed class SettingsWindow : Window
             DrawNavEntry(Loc.T("Nav.Fonts"), FontAwesomeIcon.Font, SettingsPage.Fonts);
             DrawNavEntry(Loc.T("Nav.FileLog"), FontAwesomeIcon.Save, SettingsPage.FileLog);
             DrawNavEntry(Loc.T("Nav.WhisperContacts"), FontAwesomeIcon.UserEdit, SettingsPage.WhisperContacts);
+            DrawNavEntry(Loc.T("Nav.Friends"), FontAwesomeIcon.UserFriends, SettingsPage.Friends);
             DrawNavEntry(Loc.T("Nav.WebClient"), FontAwesomeIcon.Wifi, SettingsPage.WebClient);
             DrawNavEntry(Loc.T("Nav.Backup"), FontAwesomeIcon.Archive, SettingsPage.Backup);
             ImGui.Separator();
@@ -237,7 +241,7 @@ internal sealed class SettingsWindow : Window
         (SettingsPage.General, "Nav.General"), (SettingsPage.Sounds, "Nav.Sounds"), (SettingsPage.Mentions, "Nav.Mentions"),
         (SettingsPage.Filter, "Nav.Filter"), (SettingsPage.Colors, "Nav.Colors"), (SettingsPage.Tabs, "Nav.Tabs"),
         (SettingsPage.Rp, "Nav.Rp"), (SettingsPage.Display, "Nav.Display"), (SettingsPage.Fonts, "Nav.Fonts"),
-        (SettingsPage.FileLog, "Nav.FileLog"), (SettingsPage.WhisperContacts, "Nav.WhisperContacts"),
+        (SettingsPage.FileLog, "Nav.FileLog"), (SettingsPage.WhisperContacts, "Nav.WhisperContacts"), (SettingsPage.Friends, "Nav.Friends"),
         (SettingsPage.WebClient, "Nav.WebClient"), (SettingsPage.Backup, "Nav.Backup"), (SettingsPage.Info, "Nav.Info"),
     };
 
@@ -396,6 +400,9 @@ internal sealed class SettingsWindow : Window
                     break;
                 case SettingsPage.WhisperContacts:
                     whisperContactsPage.Draw();
+                    break;
+                case SettingsPage.Friends:
+                    friendsPage.Draw();
                     break;
                 case SettingsPage.WebClient:
                     webClientPage.Draw();

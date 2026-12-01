@@ -30,7 +30,6 @@ internal sealed unsafe class TargetRadarService : IDisposable
         this.condition = condition;
         this.chatGui = chatGui;
         framework.Update += OnUpdate;
-        clientState.TerritoryChanged += OnTerritoryChanged;
     }
 
     public sealed class Entry
@@ -62,17 +61,11 @@ internal sealed unsafe class TargetRadarService : IDisposable
     public void Dispose()
     {
         framework.Update -= OnUpdate;
-        clientState.TerritoryChanged -= OnTerritoryChanged;
     }
 
     public void Remove(Entry entry) => Entries.Remove(entry);
 
     public void Clear() => Entries.Clear();
-
-    private void OnTerritoryChanged(uint territory)
-    {
-        Entries.RemoveAll(e => !e.TargetingMe);
-    }
 
     private void OnUpdate(IFramework fw)
     {
@@ -133,7 +126,15 @@ internal sealed unsafe class TargetRadarService : IDisposable
             var hard = (ulong)native->GetTargetId();
             var soft = (ulong)native->SoftTargetId;
             var targetingMe = hard == myId || (config.TargetRadarIncludeSoftTarget && soft == myId);
-            var existing = Entries.Find(e => e.ObjectId == player.GameObjectId);
+            var playerName = player.Name.TextValue;
+            var playerWorld = player.HomeWorld.ValueNullable?.Name.ExtractText() ?? string.Empty;
+            var existing = Entries.Find(e => e.ObjectId == player.GameObjectId)
+                ?? Entries.Find(e => !seen.Contains(e.ObjectId) && e.Name == playerName && e.World == playerWorld);
+            if (existing != null)
+            {
+                existing.ObjectId = player.GameObjectId;
+            }
+
             if (!targetingMe && existing == null)
             {
                 continue;
@@ -176,9 +177,13 @@ internal sealed unsafe class TargetRadarService : IDisposable
             {
                 existing.TheirTarget = null;
             }
-            else if (hard != 0 && objectTable.SearchById(hard) is { } theirTarget)
+            else if (hard != 0 && objectTable.SearchById(hard) is IPlayerCharacter theirTarget)
             {
                 existing.TheirTarget = theirTarget.Name.TextValue;
+            }
+            else
+            {
+                existing.TheirTarget = null;
             }
             existing.Distance = Vector3.Distance(me.Position, player.Position);
             existing.Angle = RelativeAngle(me, player.Position);

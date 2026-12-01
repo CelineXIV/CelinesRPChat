@@ -22,6 +22,7 @@ internal sealed class TabsPage
         var config = plugin.Configuration;
 
         DrawTabStripBehaviorSection(config);
+        DrawSplitViewSection(config);
 
         ImGui.Separator();
         ImGui.TextUnformatted(Loc.T("Tabs.ChannelsHeader"));
@@ -89,6 +90,59 @@ internal sealed class TabsPage
         {
             config.ChatTabs.Remove(toRemove);
             plugin.SaveConfiguration();
+        }
+    }
+
+    private void DrawSplitViewSection(Configuration config)
+    {
+        ImGui.Separator();
+        ImGui.TextUnformatted(Loc.T("Split.Header"));
+        var enabled = config.SplitViewEnabled;
+        if (ImGui.Checkbox(Loc.T("Split.Enable"), ref enabled))
+        {
+            config.SplitViewEnabled = enabled;
+            plugin.SaveConfiguration();
+        }
+
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(Loc.T("Split.EnableTooltip"));
+        }
+
+        if (!enabled)
+        {
+            return;
+        }
+
+        var scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
+        var current = config.ChatTabs.Find(t => t.Id == config.SplitViewTabId);
+        ImGui.SetNextItemWidth(180f * scale);
+        using (var combo = ImRaii.Combo(Loc.T("Split.Tab"), current?.Name ?? Loc.T("Split.None")))
+        {
+            if (combo.Success)
+            {
+                foreach (var tab in config.ChatTabs)
+                {
+                    if (ImGui.Selectable(tab.Name + "##splitTab" + tab.Id, current == tab))
+                    {
+                        config.SplitViewTabId = tab.Id;
+                        plugin.SaveConfiguration();
+                    }
+                }
+            }
+        }
+
+        ImGui.SetNextItemWidth(180f * scale);
+        var ratio = config.SplitViewRatio * 100f;
+        if (ImGui.SliderFloat(Loc.T("Split.Ratio"), ref ratio, 25f, 75f, "%.0f %%"))
+        {
+            config.SplitViewRatio = ratio / 100f;
+            plugin.SaveConfiguration();
+        }
+
+        using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
+        {
+            ImGui.TextWrapped(Loc.T("Split.Hint"));
         }
     }
 

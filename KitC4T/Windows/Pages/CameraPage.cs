@@ -29,9 +29,14 @@ internal sealed class CameraPage
             camera.SetEnabled(enabled);
         }
 
+        var conflicts = plugin.CameraConflicts();
         if (enabled && !plugin.FreecamCommandRegistered)
         {
-            UiKit.Callout(FontAwesomeIcon.InfoCircle, UiKit.Warn, Loc.T("Camera.CommandTaken"));
+            UiKit.Callout(FontAwesomeIcon.InfoCircle, UiKit.Warn, conflicts.Count > 0 ? Loc.T("Camera.CommandTakenBy", string.Join(", ", conflicts)) : Loc.T("Camera.CommandTaken"));
+        }
+        else if (conflicts.Count > 0)
+        {
+            UiKit.Callout(FontAwesomeIcon.ExclamationTriangle, UiKit.Warn, Loc.T("Camera.Conflicts", string.Join(", ", conflicts)));
         }
 
         using var disabled = ImRaii.Disabled(!enabled);
@@ -77,6 +82,9 @@ internal sealed class CameraPage
             Key(Loc.T("Camera.KeyExit"), keys.Exit, v => keys.Exit = v);
         }
 
+        UiKit.Section(Loc.T("Camera.ShotsHeader"));
+        DrawShots();
+
         UiKit.Section(Loc.T("Camera.CollisionHeader"));
         using (ImRaii.Disabled(!camera.NoClipAvailable))
         {
@@ -101,6 +109,186 @@ internal sealed class CameraPage
 
         UiKit.Section(Loc.T("Camera.PresetsHeader"));
         DrawPresets();
+    }
+
+    private Guid shotA;
+    private Guid shotB;
+    private string flightError = string.Empty;
+
+    private void DrawShots()
+    {
+        var c = plugin.Configuration;
+        var camera = plugin.Camera;
+        UiKit.Hint(Loc.T("Camera.ShotsHint"));
+
+        using (ImRaii.Disabled(!camera.CanCaptureShot))
+        {
+            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.CameraRetro, Loc.T("Camera.ShotSave")))
+            {
+                var shot = camera.CaptureShot(Loc.T("Camera.ShotName", c.CameraShots.Count + 1));
+                if (shot != null)
+                {
+                    c.CameraShots.Add(shot);
+                    if (shotA == Guid.Empty)
+                    {
+                        shotA = shot.Id;
+                    }
+                    else if (shotB == Guid.Empty)
+                    {
+                        shotB = shot.Id;
+                    }
+
+                    plugin.SaveConfiguration();
+                }
+            }
+        }
+
+        if (!camera.CanCaptureShot && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+        {
+            ImGui.SetTooltip(Loc.T("Camera.ShotNeedsFreecam"));
+        }
+
+        if (c.CameraShots.Count == 0)
+        {
+            return;
+        }
+
+        var here = camera.Territory;
+        var local = c.CameraShots.Where(s => s.Territory == here).ToList();
+        CameraShot? remove = null;
+        foreach (var shot in c.CameraShots)
+        {
+            using var id = ImRaii.PushId(shot.Id.ToString());
+            var available = shot.Territory == here;
+            using (ImRaii.Disabled(!available || camera.FlightActive))
+            {
+                if (ImGuiComponents.IconButton(FontAwesomeIcon.PaperPlane))
+                {
+                    flightError = camera.FlyTo(shot, Math.Min(c.CameraFlightSeconds, 3f)) ? string.Empty : Loc.T("Camera.FlightFailed");
+                }
+            }
+
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            {
+                ImGui.SetTooltip(available ? Loc.T("Camera.ShotFlyTo") : Loc.T("Camera.ShotOtherZone"));
+            }
+
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(UiKit.FieldWidth(180f));
+            var name = shot.Name;
+            if (ImGui.InputText("##shotName", ref name, 40))
+            {
+                shot.Name = name;
+                plugin.SaveConfiguration();
+            }
+
+            ImGui.SameLine();
+            if (!available)
+            {
+                ImGui.TextDisabled(Loc.T("Camera.ShotOtherZoneShort"));
+                ImGui.SameLine();
+            }
+
+            if (ImGuiComponents.IconButton(FontAwesomeIcon.TrashAlt))
+            {
+                remove = shot;
+            }
+        }
+
+        if (remove != null)
+        {
+            c.CameraShots.Remove(remove);
+            plugin.SaveConfiguration();
+        }
+
+        ImGui.Spacing();
+        if (local.Count < 2)
+        {
+            UiKit.Hint(Loc.T("Camera.FlightNeedsTwo"));
+            return;
+        }
+
+        if (local.All(s => s.Id != shotA))
+        {
+            shotA = local[0].Id;
+        }
+
+        if (local.All(s => s.Id != shotB) || shotB == shotA)
+        {
+            shotB = local.First(s => s.Id != shotA).Id;
+        }
+
+        ShotCombo(Loc.T("Camera.FlightFrom"), local, ref shotA);
+        ShotCombo(Loc.T("Camera.FlightTo"), local, ref shotB);
+
+        ImGui.SetNextItemWidth(UiKit.FieldWidth(220f));
+        var seconds = c.CameraFlightSeconds;
+        if (ImGui.SliderFloat(Loc.T("Camera.FlightDuration"), ref seconds, 1f, 60f, Loc.T("Camera.FlightSecondsFormat")))
+        {
+            c.CameraFlightSeconds = seconds;
+            plugin.SaveConfiguration();
+        }
+
+        var loop = c.CameraFlightLoop;
+        if (ImGui.Checkbox(Loc.T("Camera.FlightLoop"), ref loop))
+        {
+            c.CameraFlightLoop = loop;
+            plugin.SaveConfiguration();
+        }
+
+        if (camera.FlightActive)
+        {
+            using (ImRaii.PushColor(ImGuiCol.Button, UiKit.Bad with { W = 0.7f }))
+            {
+                if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Stop, Loc.T("Camera.FlightStop")))
+                {
+                    camera.StopFlight();
+                }
+            }
+
+            if (!c.CameraFlightLoop)
+            {
+                ImGui.SameLine();
+                ImGui.ProgressBar(camera.FlightProgress, new System.Numerics.Vector2(UiKit.FieldWidth(160f), 0f), string.Empty);
+            }
+        }
+        else
+        {
+            using (ImRaii.PushColor(ImGuiCol.Button, UiKit.Accent with { W = 0.7f }))
+            {
+                if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Play, Loc.T("Camera.FlightStart")))
+                {
+                    var a = local.First(s => s.Id == shotA);
+                    var b = local.First(s => s.Id == shotB);
+                    flightError = camera.StartFlight(a, b, c.CameraFlightSeconds, c.CameraFlightLoop) ? string.Empty : Loc.T("Camera.FlightFailed");
+                }
+            }
+        }
+
+        UiKit.Hint(Loc.T("Camera.FlightHint"));
+        if (flightError.Length > 0)
+        {
+            ImGui.TextColored(UiKit.Bad, flightError);
+        }
+    }
+
+    private static void ShotCombo(string label, System.Collections.Generic.List<CameraShot> shots, ref Guid selected)
+    {
+        var current = selected;
+        ImGui.SetNextItemWidth(UiKit.FieldWidth(220f));
+        using var combo = ImRaii.Combo(label, shots.FirstOrDefault(s => s.Id == current)?.Name ?? "-");
+        if (!combo)
+        {
+            return;
+        }
+
+        foreach (var shot in shots)
+        {
+            if (ImGui.Selectable(shot.Name + "##" + shot.Id, shot.Id == selected))
+            {
+                selected = shot.Id;
+            }
+        }
     }
 
     private void DrawPresets()

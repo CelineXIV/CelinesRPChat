@@ -127,28 +127,8 @@ internal sealed class SecondaryChatWindow : Window
 
         using var chatFontScope = plugin.PushChatFont();
 
-        var fontAvailableNow = plugin.IsChatFontAvailable;
-        if (fontAvailableNow && !lastKnownFontAvailable && provisionalHeightSequences.Count > 0)
-        {
-            foreach (var seq in provisionalHeightSequences)
-            {
-                entryHeightCache.Remove(seq);
-            }
-
-            provisionalHeightSequences.Clear();
-        }
-
-        lastKnownFontAvailable = fontAvailableNow;
-
+        SyncHeightCaches();
         var config = plugin.Configuration;
-
-        if (plugin.LayoutVersion != seenLayoutVersion)
-        {
-            seenLayoutVersion = plugin.LayoutVersion;
-            entryHeightCache.Clear();
-            entryVariantCache.Clear();
-            provisionalHeightSequences.Clear();
-        }
 
         using var style = ImRaii.PushStyle(ImGuiStyleVar.WindowRounding, 0f)
             .Push(ImGuiStyleVar.FrameRounding, 4f)
@@ -212,6 +192,63 @@ internal sealed class SecondaryChatWindow : Window
 
         DrawCompose(config);
         TrackWindowBounds();
+    }
+
+    private void SyncHeightCaches()
+    {
+        var fontAvailableNow = plugin.IsChatFontAvailable;
+        if (fontAvailableNow && !lastKnownFontAvailable && provisionalHeightSequences.Count > 0)
+        {
+            foreach (var seq in provisionalHeightSequences)
+            {
+                entryHeightCache.Remove(seq);
+            }
+
+            provisionalHeightSequences.Clear();
+        }
+
+        lastKnownFontAvailable = fontAvailableNow;
+
+        if (plugin.LayoutVersion != seenLayoutVersion)
+        {
+            seenLayoutVersion = plugin.LayoutVersion;
+            entryHeightCache.Clear();
+            entryVariantCache.Clear();
+            provisionalHeightSequences.Clear();
+        }
+    }
+
+    internal void DrawEmbeddedPane(Configuration config, ChatTab tab, Vector2 size)
+    {
+        SyncHeightCaches();
+        activeTabId = tab.Id;
+        activeWhisperTarget = string.Empty;
+
+        using (ImRaii.PushColor(ImGuiCol.ChildBg, C4tTheme.LogBackground(config)))
+        using (ImRaii.PushStyle(ImGuiStyleVar.WindowPadding, new Vector2(16f, 6f) * ImGuiHelpers.GlobalScale)
+                   .Push(ImGuiStyleVar.ChildBorderSize, 0f))
+        using (ImRaii.Child("##splitPaneLog", size, true, ImGuiWindowFlags.AlwaysVerticalScrollbar))
+        {
+            ImGui.SetScrollX(0f);
+            var wantedInset = 16f * ImGuiHelpers.GlobalScale;
+            var extraInset = MathF.Max(0f, wantedInset - (ImGui.GetCursorScreenPos().X - ImGui.GetWindowPos().X));
+            if (extraInset > 0f)
+            {
+                ImGui.Indent(extraInset);
+            }
+
+            var availableWidth = ImGui.GetContentRegionAvail().X;
+            RevalidateHeightCache(availableWidth, ImGui.GetFontSize());
+            using (ImRaii.PushStyle(ImGuiStyleVar.ItemSpacing, new Vector2(ImGui.GetStyle().ItemSpacing.X, config.LineSpacing), config.LineSpacing >= 0f))
+            {
+                DrawFilteredEntries(config, availableWidth);
+            }
+
+            if (extraInset > 0f)
+            {
+                ImGui.Unindent(extraInset);
+            }
+        }
     }
 
     private void TrackWindowBounds()

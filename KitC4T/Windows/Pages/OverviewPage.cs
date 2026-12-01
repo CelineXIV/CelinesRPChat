@@ -35,6 +35,7 @@ internal sealed class OverviewPage
         Feature(FontAwesomeIcon.TachometerAlt, "Overview.FeatureFpsPing", ToolkitPage.FpsPing, config.FpsPingEnabled);
         Feature(FontAwesomeIcon.Handshake, "Overview.FeatureAutoAcceptTrade", ToolkitPage.AutoAcceptTrade, config.AutoAcceptTradeEnabled);
         Feature(FontAwesomeIcon.Music, "Overview.FeatureOrchestrion", ToolkitPage.Orchestrion, config.MuteOrchestrion);
+        Feature(FontAwesomeIcon.Headphones, "Overview.FeatureNowPlaying", ToolkitPage.NowPlaying, config.NowPlayingEnabled);
         Feature(FontAwesomeIcon.ShoppingCart, "Overview.FeatureShoppingList", ToolkitPage.ShoppingList, null);
         Feature(FontAwesomeIcon.Building, "Overview.FeatureHousingTracker", ToolkitPage.HousingTracker, null);
 

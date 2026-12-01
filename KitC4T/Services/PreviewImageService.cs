@@ -111,7 +111,18 @@ public sealed class PreviewImageService : IDisposable
             || url.EndsWith(".webp", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static void SaveImage(Image originalImage, string modFolderPath)
+    internal static void ReplacePreview(Image image, string folder)
+    {
+        Directory.CreateDirectory(folder);
+        foreach (var file in Directory.GetFiles(folder, "preview.*"))
+        {
+            File.Delete(file);
+        }
+
+        SaveImage(image, folder);
+    }
+
+    internal static void SaveImage(Image originalImage, string modFolderPath)
     {
         var width = originalImage.Width;
         var height = originalImage.Height;

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Game.ClientState.Aetherytes;
 using Dalamud.Interface;
 using Dalamud.Interface.Components;
 using Dalamud.Interface.Textures;
@@ -92,6 +93,7 @@ internal sealed unsafe class SocialWindow : Window
     private int friendGroupFilter = -1;
     private bool friendsOnlineOnly;
     private int friendSort;
+    private bool openGroupNames;
     private long lastFriendRequest;
     private long lastPartyRequest;
     private bool confirmLeave;
@@ -274,6 +276,21 @@ internal sealed unsafe class SocialWindow : Window
             config.SocialWindowOpacity = Math.Clamp(opacity / 100f, 0.2f, 1f);
             plugin.SaveConfiguration();
         }
+
+        ImGui.Separator();
+        var pin = config.SocialPinFavorites;
+        if (ImGui.Checkbox(Loc.T("Social.PinFavorites"), ref pin))
+        {
+            config.SocialPinFavorites = pin;
+            plugin.SaveConfiguration();
+        }
+
+        var zone = config.SocialHighlightZone;
+        if (ImGui.Checkbox(Loc.T("Social.HighlightZone"), ref zone))
+        {
+            config.SocialHighlightZone = zone;
+            plugin.SaveConfiguration();
+        }
     }
 
     private void DrawStripTab(Configuration config, SocialTab tab, FontAwesomeIcon icon, string label)
@@ -305,12 +322,12 @@ internal sealed unsafe class SocialWindow : Window
             if (isLeader && row.ContentId != plugin.CurrentCharacterKey)
             {
                 ImGui.Separator();
-                if (ChatWindow.MenuItem(Loc.T("Social.Promote"), plugin.Configuration))
+                if (ChatWindow.MenuItem(Loc.T("Social.Promote"), plugin.Configuration, icon: FontAwesomeIcon.Crown))
                 {
                     plugin.SendRawCommand("/promote " + row.Name);
                 }
 
-                if (ChatWindow.MenuItem(Loc.T("Social.Kick"), plugin.Configuration))
+                if (ChatWindow.MenuItem(Loc.T("Social.Kick"), plugin.Configuration, icon: FontAwesomeIcon.UserSlash))
                 {
                     plugin.SendRawCommand("/kick " + row.Name);
                 }
@@ -492,19 +509,19 @@ internal sealed unsafe class SocialWindow : Window
             var config = plugin.Configuration;
             if (row.Pending)
             {
-                if (ChatWindow.MenuItem(Loc.T("Social.AcceptRequest"), config, new Vector4(0.45f, 0.9f, 0.5f, 1f)))
+                if (ChatWindow.MenuItem(Loc.T("Social.AcceptRequest"), config, new Vector4(0.45f, 0.9f, 0.5f, 1f), icon: FontAwesomeIcon.Check))
                 {
                     plugin.RunFriendMenuItem(row.ContentId, row.Name, Plugin.FriendMenuRespond, Plugin.FriendMenuAccept);
                 }
 
-                if (ChatWindow.MenuItem(Loc.T("Social.DeclineRequest"), config, new Vector4(1f, 0.5f, 0.45f, 1f)))
+                if (ChatWindow.MenuItem(Loc.T("Social.DeclineRequest"), config, new Vector4(1f, 0.5f, 0.45f, 1f), icon: FontAwesomeIcon.Times))
                 {
                     plugin.RunFriendMenuItem(row.ContentId, row.Name, Plugin.FriendMenuRespond, Plugin.FriendMenuDecline);
                 }
 
                 ImGui.Separator();
                 DrawCommonActions(row, allowInvite: false);
-                if (ChatWindow.MenuItem(Loc.T("Social.SearchInfo"), config))
+                if (ChatWindow.MenuItem(Loc.T("Social.SearchInfo"), config, icon: FontAwesomeIcon.InfoCircle))
                 {
                     plugin.RunFriendMenuItem(row.ContentId, row.Name, Plugin.FriendMenuSearchInfo);
                 }
@@ -514,39 +531,50 @@ internal sealed unsafe class SocialWindow : Window
 
             DrawCommonActions(row, allowInvite: true);
             if (IsElsewhere(row) && WorldName(row.CurrentWorld) is { } travelWorld && plugin.Integrations.CanTravelTo(travelWorld)
-                && ChatWindow.MenuItem(Loc.T("PlayerCard.Travel", travelWorld), config))
+                && ChatWindow.MenuItem(Loc.T("PlayerCard.Travel", travelWorld), config, icon: FontAwesomeIcon.PlaneDeparture))
             {
                 plugin.Integrations.TravelTo(travelWorld);
             }
 
-            if (ChatWindow.MenuItem(Loc.T("ChatLog.EstateTeleportAction"), config))
+            if (ZoneAetheryte(row) is { } aetheryte
+                && ChatWindow.MenuItem(Loc.T("Social.TeleportZone", PlaceName(row.Location), aetheryte.GilCost), config, icon: FontAwesomeIcon.MapMarkerAlt))
+            {
+                plugin.TeleportToAetheryte(aetheryte);
+            }
+
+            if (ChatWindow.MenuItem(Loc.T("ChatLog.EstateTeleportAction"), config, icon: FontAwesomeIcon.Home))
             {
                 AgentFriendlist.Instance()->OpenFriendEstateTeleportation(row.ContentId);
             }
 
-            if (ChatWindow.MenuItem(Loc.T("Social.RequestStatus"), config))
+            if (ChatWindow.MenuItem(Loc.T("Social.RequestStatus"), config, icon: FontAwesomeIcon.SyncAlt))
             {
                 AgentFriendlist.Instance()->RequestFriendInfo(row.ContentId);
             }
 
-            if (ChatWindow.MenuItem(Loc.T("Social.SearchInfo"), config))
+            if (ChatWindow.MenuItem(Loc.T("Social.SearchInfo"), config, icon: FontAwesomeIcon.InfoCircle))
             {
                 plugin.RunFriendMenuItem(row.ContentId, row.Name, Plugin.FriendMenuSearchInfo);
             }
 
-            if (ChatWindow.MenuItem(Loc.T("Social.AssignGroup"), config))
+            if (ChatWindow.MenuItem(Loc.T("Social.AssignGroup"), config, icon: FontAwesomeIcon.Tags))
             {
                 plugin.RunFriendMenuItem(row.ContentId, row.Name, Plugin.FriendMenuAssignGroup);
             }
 
+            if (ChatWindow.MenuItem(Loc.T(IsFav(row) ? "ChatLog.RemoveFavorite" : "ChatLog.AddFavorite"), config, icon: FontAwesomeIcon.Heart))
+            {
+                plugin.ToggleFavoritePlayer(row.Name, WorldName(row.HomeWorld));
+            }
+
             ImGui.Separator();
-            if (ChatWindow.MenuItem(Loc.T("Social.RemoveFriend"), config, new Vector4(1f, 0.55f, 0.5f, 1f)))
+            if (ChatWindow.MenuItem(Loc.T("Social.RemoveFriend"), config, new Vector4(1f, 0.55f, 0.5f, 1f), icon: FontAwesomeIcon.UserTimes))
             {
                 plugin.RunFriendMenuItem(row.ContentId, row.Name, Plugin.FriendMenuRemove);
             }
 
             ImGui.Separator();
-            if (ChatWindow.MenuItem(Loc.T("Social.MoreInOriginal"), config))
+            if (ChatWindow.MenuItem(Loc.T("Social.MoreInOriginal"), config, icon: FontAwesomeIcon.ExternalLinkAlt))
             {
                 plugin.OpenNativeSocial(SocialTab.Friends);
             }
@@ -568,11 +596,11 @@ internal sealed unsafe class SocialWindow : Window
         var refreshWidth = ImGui.GetFrameHeight();
         var spacing = ImGui.GetStyle().ItemSpacing.X;
 
-        ImGui.SetNextItemWidth(Math.Max(100f * scale, ImGui.GetContentRegionAvail().X - (230f * scale) - refreshWidth - (spacing * 4)));
+        ImGui.SetNextItemWidth(Math.Max(100f * scale, ImGui.GetContentRegionAvail().X - (270f * scale) - refreshWidth - (spacing * 4)));
         ImGui.InputTextWithHint("##friendFilter", Loc.T("Social.FilterHint"), ref friendFilter, 40);
 
         ImGui.SameLine();
-        ImGui.SetNextItemWidth(70f * scale);
+        ImGui.SetNextItemWidth(110f * scale);
         using (var combo = ImRaii.Combo("##friendGroup", friendGroupFilter < 0 ? Loc.T("Social.AllGroups") : GroupLabel(friendGroupFilter)))
         {
             if (combo.Success)
@@ -589,6 +617,12 @@ internal sealed unsafe class SocialWindow : Window
                         friendGroupFilter = g;
                     }
                 }
+
+                ImGui.Separator();
+                if (ImGui.Selectable(Loc.T("Social.GroupNamesEdit")))
+                {
+                    openGroupNames = true;
+                }
             }
         }
 
@@ -596,6 +630,8 @@ internal sealed unsafe class SocialWindow : Window
         {
             ImGui.SetTooltip(Loc.T("Social.SortGroup"));
         }
+
+        DrawGroupNamesPopup();
 
         ImGui.SameLine();
         ImGui.SetNextItemWidth(110f * scale);
@@ -813,9 +849,23 @@ internal sealed unsafe class SocialWindow : Window
 
     private int OnlineFirst(Row a, Row b, Comparison<Row> then)
     {
-        var sa = SectionOf(a);
-        var sb = SectionOf(b);
-        return sa != sb ? sa.CompareTo(sb) : then(a, b);
+        var sa = ListSection(a);
+        var sb = ListSection(b);
+        if (sa != sb)
+        {
+            return sa.CompareTo(sb);
+        }
+
+        if (activeTab == SocialTab.Friends && plugin.Configuration.SocialPinFavorites)
+        {
+            var fa = IsFav(a);
+            if (fa != IsFav(b))
+            {
+                return fa ? -1 : 1;
+            }
+        }
+
+        return then(a, b);
     }
 
     private static bool HasNoDetails(Row row) => row.Job == 0 && row.Location == 0;
@@ -872,7 +922,78 @@ internal sealed unsafe class SocialWindow : Window
         }
     }
 
-    private static string GroupLabel(int group) => group == 0 ? Loc.T("Social.NoGroup") : GroupSymbols[group];
+    private string GroupLabel(int group) =>
+        group == 0 ? Loc.T("Social.NoGroup") : GroupName(group) is { } name ? GroupSymbols[group] + " " + name : GroupSymbols[group];
+
+    private string? GroupName(int group) =>
+        plugin.Configuration.FriendGroupNames.TryGetValue(group, out var name) && !string.IsNullOrWhiteSpace(name) ? name.Trim() : null;
+
+    private void DrawGroupNamesPopup()
+    {
+        if (openGroupNames)
+        {
+            ImGui.OpenPopup("##groupNames");
+            openGroupNames = false;
+        }
+
+        using var popup = ImRaii.Popup("##groupNames");
+        if (!popup.Success)
+        {
+            return;
+        }
+
+        var scale = ImGuiHelpers.GlobalScale;
+        var names = plugin.Configuration.FriendGroupNames;
+        ImGui.TextDisabled(Loc.T("Social.GroupNamesTitle"));
+        ImGui.Separator();
+        for (var g = 1; g < GroupSymbols.Length; g++)
+        {
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextColored(C4tTheme.ActiveMarkerColor(plugin.Configuration), GroupSymbols[g]);
+            ImGui.SameLine(28f * scale);
+            var value = names.GetValueOrDefault(g) ?? string.Empty;
+            ImGui.SetNextItemWidth(180f * scale);
+            if (ImGui.InputTextWithHint("##groupName" + g, Loc.T("Social.GroupNameHint"), ref value, 24))
+            {
+                if (string.IsNullOrWhiteSpace(value))
+                {
+                    names.Remove(g);
+                }
+                else
+                {
+                    names[g] = value;
+                }
+            }
+
+            if (ImGui.IsItemDeactivatedAfterEdit())
+            {
+                plugin.SaveConfiguration();
+            }
+        }
+    }
+
+    private bool IsFav(Row row) => plugin.IsFavoritePlayer(row.Name, WorldName(row.HomeWorld));
+
+    private int ListSection(Row row)
+    {
+        var section = SectionOf(row);
+        if (section == 0)
+        {
+            return 0;
+        }
+
+        return section is 1 or 2 && activeTab == SocialTab.Friends && plugin.Configuration.SocialPinFavorites && IsFav(row) ? 1 : section + 1;
+    }
+
+    private IAetheryteEntry? ZoneAetheryte(Row row) =>
+        IsOnline(row.State) && !row.Stale && !row.OtherServer && row.Location != 0
+        && row.CurrentWorld == plugin.CurrentWorldId && row.Location != plugin.CurrentTerritoryId
+            ? plugin.FindZoneAetheryte(row.Location)
+            : null;
+
+    private bool InMyZone(Row row) =>
+        activeTab == SocialTab.Friends && IsOnline(row.State) && !row.Stale && !row.OtherServer && row.Location != 0
+        && row.Location == plugin.CurrentTerritoryId && row.CurrentWorld == plugin.CurrentWorldId;
 
     private void DrawSearch()
     {
@@ -913,22 +1034,22 @@ internal sealed unsafe class SocialWindow : Window
         var world = WorldName(row.HomeWorld);
         var self = row.ContentId == plugin.CurrentCharacterKey;
 
-        if (!self && ChatWindow.MenuItem(Loc.T("ChatLog.WhisperAction"), plugin.Configuration))
+        if (!self && ChatWindow.MenuItem(Loc.T("ChatLog.WhisperAction"), plugin.Configuration, icon: FontAwesomeIcon.CommentDots))
         {
             plugin.OpenWhisperTab(world != null ? row.Name + "@" + world : row.Name);
         }
 
-        if (!self && ChatWindow.MenuItem(Loc.T("ChatLog.PlayerCardAction"), plugin.Configuration))
+        if (!self && ChatWindow.MenuItem(Loc.T("ChatLog.PlayerCardAction"), plugin.Configuration, icon: FontAwesomeIcon.IdCard))
         {
             plugin.OpenPlayerCard(row.Name, world, row.ContentId);
         }
 
-        if (allowInvite && !self && ChatWindow.MenuItem(Loc.T("Social.Invite"), plugin.Configuration))
+        if (allowInvite && !self && ChatWindow.MenuItem(Loc.T("Social.Invite"), plugin.Configuration, icon: FontAwesomeIcon.UserPlus))
         {
             plugin.InviteByContentId(row.Name, row.HomeWorld, row.ContentId);
         }
 
-        if (ChatWindow.MenuItem(Loc.T("Social.Plate"), plugin.Configuration))
+        if (ChatWindow.MenuItem(Loc.T("Social.Plate"), plugin.Configuration, icon: FontAwesomeIcon.AddressCard))
         {
             plugin.OpenAdventurerPlate(row.Name, world, row.ContentId);
         }
@@ -991,10 +1112,10 @@ internal sealed unsafe class SocialWindow : Window
             return;
         }
 
-        var counts = new int[5];
+        var counts = new int[6];
         foreach (var row in rows)
         {
-            counts[SectionOf(row)]++;
+            counts[ListSection(row)]++;
         }
 
         var accent = C4tTheme.ActiveMarkerColor(config);
@@ -1004,7 +1125,7 @@ internal sealed unsafe class SocialWindow : Window
 
         foreach (var row in rows)
         {
-            var section = SectionOf(row);
+            var section = ListSection(row);
             if (sectioned && lastSection != section)
             {
                 lastSection = section;
@@ -1019,13 +1140,16 @@ internal sealed unsafe class SocialWindow : Window
 
                         break;
                     case 1:
-                        DrawSection(Loc.T("Social.SectionHere", WorldName(plugin.CurrentWorldId) ?? "?"), counts[1], accent, foldable: false, collapsed: false);
+                        DrawSection(Loc.T("Social.SectionFavorites"), counts[1], config.FavoriteNameColor, foldable: false, collapsed: false);
                         break;
                     case 2:
-                        DrawSection(Loc.T("Social.SectionElsewhere"), counts[2], accent with { W = 0.7f }, foldable: false, collapsed: false);
+                        DrawSection(Loc.T("Social.SectionHere", WorldName(plugin.CurrentWorldId) ?? "?"), counts[2], accent, foldable: false, collapsed: false);
                         break;
                     case 3:
-                        DrawSection(Loc.T("Social.SectionChecking"), counts[3], muted with { W = 1f }, foldable: false, collapsed: false);
+                        DrawSection(Loc.T("Social.SectionElsewhere"), counts[3], accent with { W = 0.7f }, foldable: false, collapsed: false);
+                        break;
+                    case 4:
+                        DrawSection(Loc.T("Social.SectionChecking"), counts[4], muted with { W = 1f }, foldable: false, collapsed: false);
                         if (ImGui.IsItemHovered())
                         {
                             ImGui.SetTooltip(Loc.T("Social.SectionCheckingTooltip"));
@@ -1033,7 +1157,7 @@ internal sealed unsafe class SocialWindow : Window
 
                         break;
                     default:
-                        if (DrawSection(Loc.T("Social.SectionOffline"), counts[4], muted, foldable: true, config.SocialOfflineCollapsed))
+                        if (DrawSection(Loc.T("Social.SectionOffline"), counts[5], muted, foldable: true, config.SocialOfflineCollapsed))
                         {
                             config.SocialOfflineCollapsed = !config.SocialOfflineCollapsed;
                             plugin.SaveConfiguration();
@@ -1044,7 +1168,7 @@ internal sealed unsafe class SocialWindow : Window
                 }
             }
 
-            if (skipOffline && section == 4)
+            if (skipOffline && section == 5)
             {
                 continue;
             }
@@ -1081,10 +1205,26 @@ internal sealed unsafe class SocialWindow : Window
         var fullName = world != null ? row.Name + "@" + world : row.Name;
 
         var self = row.ContentId == plugin.CurrentCharacterKey;
+        var pad = (card ? 8f : 4f) * scale;
+        var avatarMin = min + new Vector2(pad, (rowHeight - avatarSize) / 2f);
+        var unread = self ? 0 : plugin.ChatWindowInstance.WhisperUnreadFor(fullName, row.Name);
+        var bubbleRadius = MathF.Round(lineHeight * 0.48f);
+        var bubbleCenter = avatarMin + new Vector2(avatarSize - (bubbleRadius * 0.4f), bubbleRadius * 0.4f);
+        var bubbleHovered = unread > 0 && hovered && Vector2.Distance(ImGui.GetMousePos(), bubbleCenter) <= bubbleRadius + (2f * scale);
+        var sameZone = config.SocialHighlightZone && !self && InMyZone(row);
+        if (bubbleHovered)
+        {
+            ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+        }
+
         if (ImGui.IsItemClicked(ImGuiMouseButton.Left))
         {
             selectedContentId = row.ContentId;
-            if (!self)
+            if (!self && bubbleHovered)
+            {
+                plugin.OpenWhisperTab(fullName);
+            }
+            else if (!self)
             {
                 plugin.OpenPlayerCard(row.Name, world, row.ContentId);
             }
@@ -1113,6 +1253,8 @@ internal sealed unsafe class SocialWindow : Window
             ImGui.SetTooltip((nickname != null ? fullName + "\n" : string.Empty)
                 + (row.Stale ? Loc.T("Social.Loading") : unconfirmed ? Loc.T("Social.Checking") : status?.Name ?? Loc.T("Social.Offline"))
                 + (online && IsElsewhere(row) ? "\n" + Loc.T("Social.ElsewhereTooltip", WorldName(row.CurrentWorld) ?? "?") : string.Empty)
+                + (sameZone ? "\n" + Loc.T("Social.SameZone") : string.Empty)
+                + (unread > 0 ? "\n" + Loc.T("Social.UnreadWhispers", unread) : string.Empty)
                 + (self ? string.Empty : "\n\n" + Loc.T("Social.ClickHint")));
         }
 
@@ -1146,9 +1288,12 @@ internal sealed unsafe class SocialWindow : Window
             drawList.AddRectFilled(min + new Vector2(0f, radius * 0.6f), new Vector2(min.X + (3f * scale), max.Y - (radius * 0.6f)), ImGui.GetColorU32(accent));
         }
 
+        if (sameZone)
+        {
+            drawList.AddRect(min, max, ImGui.GetColorU32(accent with { W = 0.6f }), radius, ImDrawFlags.None, (card ? 1.5f : 1f) * scale);
+        }
+
         var fade = online ? 1f : 0.55f;
-        var pad = (card ? 8f : 4f) * scale;
-        var avatarMin = min + new Vector2(pad, (rowHeight - avatarSize) / 2f);
         DrawAvatar(drawList, row, fullName, world, avatarMin, avatarSize, online, fade);
 
         var badge = MathF.Round(lineHeight * (card ? 0.95f : 0.9f));
@@ -1165,6 +1310,17 @@ internal sealed unsafe class SocialWindow : Window
             drawList.AddImage(statusTex, badgeMin, badgeMin + new Vector2(badge), Vector2.Zero, Vector2.One, ImGui.GetColorU32(new Vector4(1f, 1f, 1f, online ? 1f : 0.6f)));
         }
 
+        if (unread > 0)
+        {
+            var bubbleColor = bubbleHovered ? new Vector4(1f, 0.5f, 0.5f, 1f) : new Vector4(0.92f, 0.3f, 0.32f, 1f);
+            drawList.AddCircleFilled(bubbleCenter, bubbleRadius + (1.5f * scale), ImGui.GetColorU32(ImGuiCol.WindowBg));
+            drawList.AddCircleFilled(bubbleCenter, bubbleRadius, ImGui.GetColorU32(bubbleColor));
+            var countText = unread > 9 ? "9+" : unread.ToString();
+            var countSize = ImGui.GetFontSize() * 0.75f;
+            var countDim = ImGui.CalcTextSize(countText) * 0.75f;
+            drawList.AddText(ImGui.GetFont(), countSize, bubbleCenter - (countDim / 2f), ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 1f)), countText);
+        }
+
         if (HasNoDetails(row) && IsOnline(row.State) && activeTab == SocialTab.Friends && hovered && ImGui.IsMouseClicked(ImGuiMouseButton.Left)
             && ImGui.IsMouseHoveringRect(badgeMin, badgeMin + new Vector2(badge)))
         {
@@ -1173,6 +1329,7 @@ internal sealed unsafe class SocialWindow : Window
 
         var nameColor = online ? text : muted;
         var subColor = muted with { W = muted.W * fade };
+        var placeColor = sameZone ? accent : subColor;
         var label = nickname ?? row.Name;
         var job = row.Job != 0 ? JobName(row.Job) : string.Empty;
         var location = LocationText(row);
@@ -1195,7 +1352,7 @@ internal sealed unsafe class SocialWindow : Window
 
             var line2 = job.Length > 0 && location.Length > 0 ? job + "  \u00b7  " + location : job + location;
             drawList.PushClipRect(new Vector2(x2, min.Y), new Vector2(max.X - pad, max.Y), true);
-            drawList.AddText(new Vector2(x2, line2Y), ImGui.GetColorU32(subColor), line2);
+            drawList.AddText(new Vector2(x2, line2Y), ImGui.GetColorU32(placeColor), line2);
             drawList.PopClipRect();
 
             DrawLanguages(drawList, row, max.X - pad - languagesWidth, line1Y, nameColor, muted, accent, fade);
@@ -1230,7 +1387,7 @@ internal sealed unsafe class SocialWindow : Window
 
             var locationX = jx + (lineHeight * 3.4f);
             drawList.PushClipRect(new Vector2(locationX, min.Y), new Vector2(max.X - pad - languagesWidth, max.Y), true);
-            drawList.AddText(new Vector2(locationX, y), ImGui.GetColorU32(subColor), location);
+            drawList.AddText(new Vector2(locationX, y), ImGui.GetColorU32(placeColor), location);
             drawList.PopClipRect();
 
             DrawLanguages(drawList, row, max.X - pad - languagesWidth, y, nameColor, muted, accent, fade);
@@ -1260,10 +1417,17 @@ internal sealed unsafe class SocialWindow : Window
         drawList.AddText(new Vector2(x, y), ImGui.GetColorU32(nameColor), label);
         x += ImGui.CalcTextSize(label).X + (6f * scale);
 
+        if (IsFav(row))
+        {
+            drawList.AddText(new Vector2(x, y), ImGui.GetColorU32(plugin.Configuration.FavoriteNameColor with { W = fade }), "\u2665");
+            x += ImGui.CalcTextSize("\u2665").X + (6f * scale);
+        }
+
         if (row.Group > 0 && row.Group < GroupSymbols.Length)
         {
-            drawList.AddText(new Vector2(x, y), ImGui.GetColorU32(accent with { W = fade }), GroupSymbols[row.Group]);
-            x += ImGui.CalcTextSize(GroupSymbols[row.Group]).X + (6f * scale);
+            var groupText = GroupName(row.Group) is { } groupName ? GroupSymbols[row.Group] + " " + groupName : GroupSymbols[row.Group];
+            drawList.AddText(new Vector2(x, y), ImGui.GetColorU32(accent with { W = fade }), groupText);
+            x += ImGui.CalcTextSize(groupText).X + (6f * scale);
         }
 
         if (row.FcTag.Length > 0)

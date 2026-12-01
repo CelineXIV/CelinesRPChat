@@ -23,6 +23,7 @@ internal enum ToolkitPage
     AutoAcceptTrade,
     GroupPoseCountdown,
     FpsPing,
+    NowPlaying,
     TargetRadar,
     Camera,
     Control,
@@ -33,16 +34,17 @@ internal sealed class MainWindow : Window
     private readonly Plugin plugin;
     private readonly OverviewPage overviewPage;
     private readonly CommandToolPage commandToolPage;
-    private readonly QuickBarPage quickBarPage;
     private readonly OrchestrionPage orchestrionPage;
     private readonly PreviewManagerPage previewManagerPage;
     private readonly ShoppingListPage shoppingListPage;
     private readonly HousingTrackerPage housingTrackerPage;
     private readonly GlamourerPreviewPage glamourerPreviewPage;
+
     private readonly SlidecastPage slidecastPage;
     private readonly AutoAcceptTradePage autoAcceptTradePage;
     private readonly GroupPoseCountdownPage groupPoseCountdownPage;
     private readonly FpsPingPage fpsPingPage;
+    private readonly NowPlayingPage nowPlayingPage;
     private readonly TargetRadarPage targetRadarPage;
     private readonly CameraPage cameraPage;
     private readonly ControlPage controlPage;
@@ -61,16 +63,17 @@ internal sealed class MainWindow : Window
 
         overviewPage = new OverviewPage(plugin, page => currentPage = page);
         commandToolPage = new CommandToolPage(plugin);
-        quickBarPage = new QuickBarPage(plugin);
         orchestrionPage = new OrchestrionPage(plugin, plugin.PluginInterface);
         previewManagerPage = new PreviewManagerPage(plugin, plugin.ModPreviewScanner, plugin.PreviewImageService, plugin.PreviewTextureCache, plugin.FileDialogManager);
         shoppingListPage = new ShoppingListPage(plugin.ItemLookupService, plugin.ShoppingListPricingService, plugin.FileDialogManager, plugin.Configuration, plugin.SaveConfiguration);
         housingTrackerPage = new HousingTrackerPage(plugin, plugin.HousingTrackerService);
         glamourerPreviewPage = new GlamourerPreviewPage(plugin);
+
         slidecastPage = new SlidecastPage(plugin);
         autoAcceptTradePage = new AutoAcceptTradePage(plugin);
         groupPoseCountdownPage = new GroupPoseCountdownPage(plugin);
         fpsPingPage = new FpsPingPage(plugin);
+        nowPlayingPage = new NowPlayingPage(plugin);
         targetRadarPage = new TargetRadarPage(plugin);
         cameraPage = new CameraPage(plugin);
         controlPage = new ControlPage(plugin);
@@ -96,11 +99,11 @@ internal sealed class MainWindow : Window
         var c = plugin.Configuration;
         DrawNavEntry(Loc.T("Nav.Overview"), FontAwesomeIcon.Home, ToolkitPage.Overview, null);
         DrawNavGroup(Loc.T("Nav.GroupMacros"));
-        DrawNavEntry(Loc.T("Nav.CommandTool"), FontAwesomeIcon.ListOl, ToolkitPage.CommandTool, plugin.MacroRunning ? true : null);
-        DrawNavEntry(Loc.T("Nav.QuickBar"), FontAwesomeIcon.Bolt, ToolkitPage.QuickBar, c.QuickBarEnabled);
+        DrawNavEntry(Loc.T("Nav.CommandTool"), FontAwesomeIcon.Bolt, ToolkitPage.CommandTool, plugin.MacroRunning || c.QuickBarEnabled ? true : null);
         DrawNavEntry(Loc.T("Nav.GroupPoseCountdown"), FontAwesomeIcon.Users, ToolkitPage.GroupPoseCountdown, c.GroupPoseCountdownEnabled);
         DrawNavGroup(Loc.T("Nav.GroupLooks"));
         DrawNavEntry(Loc.T("Nav.GlamourerPreview"), FontAwesomeIcon.User, ToolkitPage.GlamourerPreview, c.GlamourerPreviewEnabled);
+
         DrawNavEntry(Loc.T("Nav.PreviewManager"), FontAwesomeIcon.Image, ToolkitPage.PreviewManager, c.ShowPreviewInPenumbra);
         DrawNavGroup(Loc.T("Nav.GroupGameplay"));
         DrawNavEntry(Loc.T("Nav.Slidecast"), FontAwesomeIcon.Running, ToolkitPage.Slidecast, c.SlidecastEnabled);
@@ -110,6 +113,7 @@ internal sealed class MainWindow : Window
         DrawNavEntry(Loc.T("Nav.FpsPing"), FontAwesomeIcon.TachometerAlt, ToolkitPage.FpsPing, c.FpsPingEnabled);
         DrawNavEntry(Loc.T("Nav.AutoAcceptTrade"), FontAwesomeIcon.Handshake, ToolkitPage.AutoAcceptTrade, c.AutoAcceptTradeEnabled);
         DrawNavEntry(Loc.T("Nav.Orchestrion"), FontAwesomeIcon.Music, ToolkitPage.Orchestrion, c.MuteOrchestrion);
+        DrawNavEntry(Loc.T("Nav.NowPlaying"), FontAwesomeIcon.Headphones, ToolkitPage.NowPlaying, c.NowPlayingEnabled);
         DrawNavGroup(Loc.T("Nav.GroupHousing"));
         DrawNavEntry(Loc.T("Nav.ShoppingList"), FontAwesomeIcon.ShoppingCart, ToolkitPage.ShoppingList, null);
         DrawNavEntry(Loc.T("Nav.HousingTracker"), FontAwesomeIcon.Building, ToolkitPage.HousingTracker, null);
@@ -156,7 +160,9 @@ internal sealed class MainWindow : Window
                 commandToolPage.Draw();
                 break;
             case ToolkitPage.QuickBar:
-                quickBarPage.Draw();
+                currentPage = ToolkitPage.CommandTool;
+                commandToolPage.ShowQuickBar();
+                commandToolPage.Draw();
                 break;
             case ToolkitPage.Orchestrion:
                 orchestrionPage.Draw();
@@ -193,6 +199,9 @@ internal sealed class MainWindow : Window
                 break;
             case ToolkitPage.FpsPing:
                 fpsPingPage.Draw();
+                break;
+            case ToolkitPage.NowPlaying:
+                nowPlayingPage.Draw();
                 break;
         }
         ImGui.EndChild();
@@ -232,6 +241,18 @@ internal sealed class MainWindow : Window
         ImGui.Dummy(new Vector2(0, 4f * scale));
         ImGui.SetCursorPosX(ImGui.GetCursorPosX() + 6f * scale);
         ImGui.TextDisabled(label.ToUpperInvariant());
+    }
+
+    public void OpenPage(ToolkitPage page)
+    {
+        if (IsOpen && currentPage == page)
+        {
+            IsOpen = false;
+            return;
+        }
+
+        currentPage = page;
+        IsOpen = true;
     }
 
     private void DrawNavEntry(string label, FontAwesomeIcon icon, ToolkitPage page, bool? active)

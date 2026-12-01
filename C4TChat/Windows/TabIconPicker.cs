@@ -101,7 +101,7 @@ internal static class TabIconPicker
 
     internal static void DrawMenu(ChatTab tab, Plugin plugin)
     {
-        using var menu = ChatWindow.AccentMenu(Loc.T("Tabs.Icon") + "##iconMenu" + tab.Id, plugin.Configuration);
+        using var menu = ChatWindow.AccentMenu(Loc.T("Tabs.Icon") + "##iconMenu" + tab.Id, plugin.Configuration, icon: FontAwesomeIcon.Icons);
         if (menu.Success)
         {
             DrawGrid(tab, plugin);

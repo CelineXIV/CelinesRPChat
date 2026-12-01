@@ -62,6 +62,18 @@ internal sealed class GeneralPage
             ImGui.TextWrapped(Loc.T("Settings.SendOnEnterOff"));
         }
 
+        var prefixSwitch = config.ChannelPrefixSwitch;
+        if (ImGui.Checkbox(Loc.T("Compose.PrefixSwitch"), ref prefixSwitch))
+        {
+            config.ChannelPrefixSwitch = prefixSwitch;
+            plugin.SaveConfiguration();
+        }
+
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(Loc.T("Compose.PrefixSwitchTooltip"));
+        }
+
         var keepFocus = config.KeepInputFocusAfterSend;
         if (ImGui.Checkbox(Loc.T("Settings.KeepInputFocusAfterSend"), ref keepFocus))
         {
@@ -304,71 +316,6 @@ internal sealed class GeneralPage
         using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
         {
             ImGui.TextWrapped(Loc.T("Settings.PreloadRecentHistoryOnStartupHint"));
-        }
-
-        ImGui.Separator();
-        ImGui.TextUnformatted(Loc.T("Settings.MiscHeader"));
-
-        ImGui.SetNextItemWidth(160);
-        var notifyLabels = new[] { Loc.T("Friends.NotifyOff"), Loc.T("Friends.NotifyFavorites"), Loc.T("Friends.NotifyAll") };
-        var notifyIndex = (int)config.FriendOnlineNotify;
-        if (ImGui.Combo(Loc.T("Friends.NotifyLabel"), ref notifyIndex, notifyLabels, notifyLabels.Length))
-        {
-            config.FriendOnlineNotify = (FriendNotifyMode)notifyIndex;
-            plugin.SaveConfiguration();
-        }
-
-        if (ImGui.IsItemHovered())
-        {
-            ImGui.SetTooltip(Loc.T("Friends.NotifyTooltip"));
-        }
-
-        var lastOnline = config.ShowFriendLastOnline;
-        if (ImGui.Checkbox(Loc.T("Friends.ShowLastOnline"), ref lastOnline))
-        {
-            config.ShowFriendLastOnline = lastOnline;
-            plugin.SaveConfiguration();
-        }
-
-        if (ImGui.IsItemHovered())
-        {
-            ImGui.SetTooltip(Loc.T("Friends.ShowLastOnlineTooltip"));
-        }
-
-        var backgroundRefresh = config.FriendBackgroundRefresh;
-        if (ImGui.Checkbox(Loc.T("Friends.BackgroundRefresh"), ref backgroundRefresh))
-        {
-            config.FriendBackgroundRefresh = backgroundRefresh;
-            plugin.SaveConfiguration();
-        }
-
-        if (ImGui.IsItemHovered())
-        {
-            ImGui.SetTooltip(Loc.T("Friends.BackgroundRefreshTooltip"));
-        }
-
-        var replaceSocial = config.ReplaceSocialWindow;
-        if (ImGui.Checkbox(Loc.T("Settings.ReplaceSocialWindow"), ref replaceSocial))
-        {
-            config.ReplaceSocialWindow = replaceSocial;
-            plugin.SaveConfiguration();
-        }
-
-        using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
-        {
-            ImGui.TextWrapped(Loc.T("Settings.ReplaceSocialWindowHint"));
-        }
-
-        var estateTeleportEnabled = config.EstateTeleportContextMenuEnabled;
-        if (ImGui.Checkbox(Loc.T("Settings.EstateTeleportContextMenu"), ref estateTeleportEnabled))
-        {
-            config.EstateTeleportContextMenuEnabled = estateTeleportEnabled;
-            plugin.SaveConfiguration();
-        }
-
-        using (ImRaii.PushColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
-        {
-            ImGui.TextWrapped(Loc.T("Settings.EstateTeleportContextMenuHint"));
         }
     }
 

@@ -56,6 +56,55 @@ public sealed class Plugin : IDalamudPlugin
     private readonly GroupPoseCountdownService groupPoseCountdownService;
     private readonly FpsPingService fpsPingService;
     private readonly FpsPingOverlayWindow fpsPingOverlayWindow;
+    private readonly NowPlayingWindow nowPlayingWindow;
+
+    internal NowPlayingService NowPlaying { get; private set; } = null!;
+
+    internal BgmDuckService BgmDuck { get; private set; } = null!;
+
+    internal ScreenshotService Screenshots { get; private set; } = null!;
+
+    internal GlamourerConfigFile GlamourerConfig { get; private set; } = null!;
+
+    internal ModRepair ModRepair { get; private set; } = null!;
+
+    internal OutfitAutomationService OutfitAutomation { get; private set; } = null!;
+
+    internal ProfileService Profiles { get; private set; } = null!;
+
+    internal GlamourerIpcService GlamourerIpc => glamourerIpcService;
+
+    internal IGameGui GameGui { get; private set; } = null!;
+
+    internal CustomizeData CustomizeData { get; private set; } = null!;
+
+    internal Guid? WornDesign { get; set; }
+
+    private Guid? wornModsFor;
+    private string[] wornMods = Array.Empty<string>();
+    private long wornModsAt;
+
+    private IEnumerable<string> WornDesignMods()
+    {
+        if (WornDesign is not { } worn)
+        {
+            return Array.Empty<string>();
+        }
+
+        var now = Environment.TickCount64;
+        if (wornModsFor != worn || now - wornModsAt > 10000)
+        {
+            wornModsFor = worn;
+            wornModsAt = now;
+            wornMods = Designs.Load(worn)?.Mods.Select(m => m.Directory).ToArray() ?? Array.Empty<string>();
+        }
+
+        return wornMods;
+    }
+
+    internal string PluginConfigDirectory => pluginInterface.ConfigDirectory.FullName;
+
+    internal ITextureProvider TextureProvider => textureProvider;
     private readonly TargetRadarService targetRadar;
     private readonly TargetRadarOverlay targetRadarOverlay;
 
@@ -210,7 +259,12 @@ public sealed class Plugin : IDalamudPlugin
         windowSystem.AddWindow(glamourerZoomWindow);
 
         Wardrobe = new WardrobeService(this.pluginInterface, dataManager, log);
+        Wardrobe.ExtraActiveMods = WornDesignMods;
         Designs = new DesignBuilder(this.pluginInterface, log);
+        GlamourerConfig = new GlamourerConfigFile(this.pluginInterface);
+        GameGui = gameGui;
+        CustomizeData = new CustomizeData(dataManager);
+        ModRepair = new ModRepair(this);
         glamourerPreviewWindow = new GlamourerPreviewWindow(this, this.pluginInterface, glamourerIpcService, objectTable, targetManager, PreviewTextureCache, PreviewImageService, FileDialogManager, glamourerZoomWindow);
         windowSystem.AddWindow(glamourerPreviewWindow);
 
@@ -234,6 +288,17 @@ public sealed class Plugin : IDalamudPlugin
         fpsPingOverlayWindow = new FpsPingOverlayWindow(this, fpsPingService);
         windowSystem.AddWindow(fpsPingOverlayWindow);
         fpsPingOverlayWindow.IsOpen = true;
+        NowPlaying = new NowPlayingService(log);
+        NowPlaying.PreferredSource = Configuration.NowPlayingSource;
+        NowPlaying.SetEnabled(Configuration.NowPlayingEnabled);
+        nowPlayingWindow = new NowPlayingWindow(this, NowPlaying);
+        windowSystem.AddWindow(nowPlayingWindow);
+        nowPlayingWindow.IsOpen = true;
+        windowSystem.AddWindow(new MouseControlOverlay(this));
+        BgmDuck = new BgmDuckService(this, framework, gameConfig, log);
+        Screenshots = new ScreenshotService(framework, gameGui, objectTable, log) { HideHud = () => Configuration.ScreenshotHideHud };
+        OutfitAutomation = new OutfitAutomationService(this, framework, clientState, objectTable, dataManager, glamourerIpcService, log);
+        Profiles = new ProfileService(this, framework, clientState, objectTable);
 
         C4TChat = new C4TChatIpc(this.pluginInterface);
         if (!Configuration.CameraImportOffered)
@@ -435,6 +500,20 @@ public sealed class Plugin : IDalamudPlugin
         groupPoseCountdownService.SetEnabled(enabled);
     }
 
+    public void SetNowPlayingSource(string source)
+    {
+        Configuration.NowPlayingSource = source;
+        SaveConfiguration();
+        NowPlaying.PreferredSource = source;
+    }
+
+    public void SetNowPlayingEnabled(bool enabled)
+    {
+        Configuration.NowPlayingEnabled = enabled;
+        SaveConfiguration();
+        NowPlaying.SetEnabled(enabled);
+    }
+
     public void SetFpsPingEnabled(bool enabled)
     {
         Configuration.FpsPingEnabled = enabled;
@@ -464,6 +543,45 @@ public sealed class Plugin : IDalamudPlugin
         {
             SaveConfigurationNow();
         }
+    }
+
+    private static readonly string[] CameraPluginHints = { "cammy", "brio", "ktisis", "freecam", "camera" };
+    private IReadOnlyList<string> cameraConflicts = Array.Empty<string>();
+    private long cameraConflictsAt;
+
+    internal IReadOnlyList<string> CameraConflicts()
+    {
+        var now = Environment.TickCount64;
+        if (now - cameraConflictsAt < 5000)
+        {
+            return cameraConflicts;
+        }
+
+        cameraConflictsAt = now;
+        var found = new List<string>();
+        try
+        {
+            foreach (var other in pluginInterface.InstalledPlugins)
+            {
+                if (!other.IsLoaded || string.Equals(other.InternalName, pluginInterface.InternalName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var key = (other.InternalName + " " + other.Name).ToLowerInvariant();
+                if (CameraPluginHints.Any(key.Contains))
+                {
+                    found.Add(other.Name);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            log.Debug(ex, "[KitC4T] Plugin-Liste konnte nicht gelesen werden.");
+        }
+
+        cameraConflicts = found;
+        return cameraConflicts;
     }
 
     internal void UpdateFreecamCommand()
@@ -564,9 +682,77 @@ public sealed class Plugin : IDalamudPlugin
         glamourerPreviewCommandInfo.HelpMessage = Loc.T("Command.Help.GlamourerPreview");
     }
 
-    private void DrawUi() => windowSystem.Draw();
+    private void DrawUi()
+    {
+        if (Screenshots.HideUi)
+        {
+            return;
+        }
+
+        windowSystem.Draw();
+    }
 
     private void ToggleMainWindow() => mainWindow.Toggle();
+
+    public void ToggleMainUi() => mainWindow.Toggle();
+
+    internal void OpenMainPage(ToolkitPage page) => mainWindow.OpenPage(page);
+
+    internal void RemapDesign(Guid from, Guid to)
+    {
+        var c = Configuration;
+        for (var i = 0; i < c.GlamourerFavorites.Count; i++)
+        {
+            if (c.GlamourerFavorites[i] == from)
+            {
+                c.GlamourerFavorites[i] = to;
+            }
+        }
+
+        for (var i = 0; i < c.GlamourerRecent.Count; i++)
+        {
+            if (c.GlamourerRecent[i] == from)
+            {
+                c.GlamourerRecent[i] = to;
+            }
+        }
+
+        if (c.OutfitTags.Remove(from, out var tags))
+        {
+            c.OutfitTags[to] = tags;
+        }
+
+        foreach (var rule in c.OutfitRules)
+        {
+            for (var i = 0; i < rule.Designs.Count; i++)
+            {
+                if (rule.Designs[i] == from)
+                {
+                    rule.Designs[i] = to;
+                }
+            }
+        }
+
+        foreach (var profile in c.Profiles)
+        {
+            if (profile.BaseLook == from)
+            {
+                profile.BaseLook = to;
+            }
+
+            if (profile.LastOutfit == from)
+            {
+                profile.LastOutfit = to;
+            }
+        }
+
+        foreach (var key in c.DefaultBaseLooks.Where(p => p.Value == from).Select(p => p.Key).ToList())
+        {
+            c.DefaultBaseLooks[key] = to;
+        }
+
+        SaveConfiguration();
+    }
 
     public void Dispose()
     {
@@ -608,11 +794,17 @@ public sealed class Plugin : IDalamudPlugin
         tradeAutoAcceptService.Dispose();
         groupPoseCountdownService.Dispose();
         fpsPingService.Dispose();
+        BgmDuck.Dispose();
+        OutfitAutomation.Dispose();
+        Profiles.Dispose();
+        Screenshots.Dispose();
+        NowPlaying.Dispose();
+        nowPlayingWindow.Dispose();
         Lottery.Dispose();
         targetRadar.Dispose();
         Camera.Dispose();
         targetRadarOverlay.Dispose();
-        Wardrobe.ResetMods();
+        Wardrobe.ResetModsKeepSession();
         HeadingFont?.Dispose();
         NavFont?.Dispose();
     }

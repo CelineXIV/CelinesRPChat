@@ -49,6 +49,104 @@ internal sealed class GlamourerPreviewWindow : Window
     private readonly string previewRootDirectory;
     private readonly Dictionary<Guid, string?> previewPathCache = new();
     private readonly HashSet<string> openFolders = new(StringComparer.OrdinalIgnoreCase);
+    private readonly TagFilter filter = new();
+    private WornDesignTracker? wornTracker;
+    private Pages.OutfitAutomationPage? automationPage;
+    private BaseLookEditor? lookEditor;
+
+    private void MovePreviews(Guid from, Guid to)
+    {
+        try
+        {
+            var source = Path.Combine(previewRootDirectory, from.ToString());
+            var target = Path.Combine(previewRootDirectory, to.ToString());
+            if (Directory.Exists(source) && !Directory.Exists(target))
+            {
+                Directory.Move(source, target);
+            }
+        }
+        catch (Exception)
+        {
+        }
+
+        previewPathCache.Remove(from);
+        galleryCache.Remove(from);
+    }
+
+    private Guid? ReplaceDesign(Guid old, Newtonsoft.Json.Linq.JObject json, bool cascade = true)
+    {
+        var oldPath = designs.TryGetValue(old, out var info) ? info.FullPath : DesignBuilder.BaseFolder + "/" + (string?)json["Name"];
+        var slash = oldPath.LastIndexOf('/');
+        var name = (string?)json["Name"] ?? "Design";
+        var path = slash > 0 ? oldPath[..slash] + "/" + name : name;
+        var created = plugin.Designs.AddRaw(json, path);
+        if (created is not { } to)
+        {
+            return null;
+        }
+
+        plugin.Designs.Delete(old);
+        MovePreviews(old, to);
+        plugin.RemapDesign(old, to);
+        if (selected == old)
+        {
+            selected = to;
+        }
+
+        if (cascade)
+        {
+            var folder = plugin.Designs.DesignFolder();
+            foreach (var file in Directory.Exists(folder) ? Directory.GetFiles(folder, "*.json") : Array.Empty<string>())
+            {
+                try
+                {
+                    var other = Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(file));
+                    var changed = false;
+                    foreach (var side in new[] { "Before", "After" })
+                    {
+                        if (other["Links"]?[side] is Newtonsoft.Json.Linq.JArray links)
+                        {
+                            foreach (var link in links.OfType<Newtonsoft.Json.Linq.JObject>())
+                            {
+                                if (Guid.TryParse((string?)link["Design"], out var linked) && linked == old)
+                                {
+                                    link["Design"] = to.ToString();
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+
+                    if (changed && Guid.TryParse((string?)other["Identifier"], out var otherId))
+                    {
+                        ReplaceDesign(otherId, other, false);
+                    }
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
+
+        Refresh();
+        return to;
+    }
+
+    private void OpenLookEditor(Guid guid)
+    {
+        lookEditor ??= new BaseLookEditor(plugin) { SaveDesign = (old, json) => ReplaceDesign(old, json) };
+        editor?.Close();
+        if (lookEditor.Open(guid))
+        {
+            selected = guid;
+        }
+        else
+        {
+            SetStatus(Loc.T("Outfit.LoadFailed"), true);
+        }
+    }
+    private ProfilesPanel? profilesPanel;
+    private readonly Dictionary<Guid, (long At, HashSet<int> Colors)> designColors = new();
 
     private Dictionary<Guid, (string DisplayName, string FullPath, uint DisplayColor, bool ShownInQdb)> designs = new();
     private GlamourerOrganization organization = new(new Dictionary<string, uint>(), new Dictionary<string, uint>());
@@ -89,12 +187,115 @@ internal sealed class GlamourerPreviewWindow : Window
 
     private Configuration Config => plugin.Configuration;
 
-    public override void PreDraw() => themeColors = C4tTheme.PushColors(Config);
+    public override void OnClose()
+    {
+        lookEditor?.Close();
+        editor?.EndPreview();
+        plugin.Camera.EndFocus();
+    }
 
-    public override void PostDraw() => C4tTheme.PopColors(themeColors);
+    private bool mouseInside = true;
+    private float fadeAlpha = 1f;
+    private int layoutFrames;
+    private Vector2? savedPos;
+    private Vector2? savedSize;
+
+    public override void PreDraw()
+    {
+        themeColors = C4tTheme.PushColors(Config);
+        var fading = editor?.Active == true && Config.EditorFadeAway && !mouseInside && !plugin.Screenshots.Pending;
+        var target = fading ? 0.22f : 1f;
+        fadeAlpha += (target - fadeAlpha) * MathF.Min(1f, ImGui.GetIO().DeltaTime * 10f);
+        ImGui.PushStyleVar(ImGuiStyleVar.Alpha, Math.Clamp(fadeAlpha, 0.05f, 1f));
+        if (layoutFrames > 0)
+        {
+            layoutFrames--;
+            if (layoutFrames == 0)
+            {
+                Position = null;
+                Size = null;
+                SizeCondition = ImGuiCond.FirstUseEver;
+            }
+        }
+    }
+
+    public override void PostDraw()
+    {
+        ImGui.PopStyleVar();
+        C4tTheme.PopColors(themeColors);
+    }
+
+    private void ToggleCompact()
+    {
+        var viewport = ImGui.GetMainViewport();
+        Config.EditorCompact = !Config.EditorCompact;
+        plugin.SaveConfiguration();
+        if (Config.EditorCompact)
+        {
+            var width = MathF.Max(660f * S, viewport.Size.X * 0.36f);
+            Size = new Vector2(width, viewport.Size.Y * 0.86f) / S;
+            Position = new Vector2(viewport.Pos.X + viewport.Size.X - width - 20f * S, viewport.Pos.Y + viewport.Size.Y * 0.07f);
+        }
+        else
+        {
+            Size = (savedSize ?? new Vector2(980f, 620f) * S) / S;
+            Position = savedPos;
+        }
+
+        SizeCondition = ImGuiCond.Always;
+        PositionCondition = ImGuiCond.Always;
+        layoutFrames = 2;
+    }
+
+    private void UpdateFrameShift()
+    {
+        if (editor == null)
+        {
+            return;
+        }
+
+        var viewport = ImGui.GetMainViewport();
+        var pos = ImGui.GetWindowPos();
+        var size = ImGui.GetWindowSize();
+        if (!Config.EditorCompact)
+        {
+            savedPos = pos;
+            savedSize = size;
+        }
+
+        var left = pos.X - viewport.Pos.X;
+        var right = viewport.Pos.X + viewport.Size.X - (pos.X + size.X);
+        var free = MathF.Max(left, right);
+        if (free < viewport.Size.X * 0.2f)
+        {
+            editor.FrameShift = 0f;
+            return;
+        }
+
+        var screenCenter = viewport.Pos.X + viewport.Size.X / 2f;
+        var clearance = viewport.Size.X * 0.14f;
+        float center;
+        if (left >= right)
+        {
+            var edge = pos.X;
+            center = MathF.Min(screenCenter, edge - clearance);
+            center = MathF.Max(center, viewport.Pos.X + left / 2f);
+        }
+        else
+        {
+            var edge = pos.X + size.X;
+            center = MathF.Max(screenCenter, edge + clearance);
+            center = MathF.Min(center, edge + right / 2f);
+        }
+
+        editor.FrameShift = Math.Clamp((center - screenCenter) / (viewport.Size.X / 2f), -0.8f, 0.8f);
+    }
 
     public override void Draw()
     {
+        mouseInside = ImGui.IsWindowHovered(ImGuiHoveredFlags.RootAndChildWindows | ImGuiHoveredFlags.AllowWhenBlockedByPopup | ImGuiHoveredFlags.AllowWhenBlockedByActiveItem)
+            || ImGui.IsAnyItemActive() || ImGui.IsPopupOpen(string.Empty, ImGuiPopupFlags.AnyPopupId);
+        UpdateFrameShift();
         RefreshIfDue();
         PollPendingUrlTask();
         C4tTheme.DrawDecorations(Config, 1f);
@@ -114,9 +315,32 @@ internal sealed class GlamourerPreviewWindow : Window
         ImGui.Spacing();
 
         var footer = ImGui.GetTextLineHeightWithSpacing() + 6f * S;
+        if (Config.GlamourerTab == 2)
+        {
+            automationPage ??= new Pages.OutfitAutomationPage(plugin);
+            using var automation = ImRaii.Child("##automationTab", new Vector2(-1, -1), true);
+            if (automation)
+            {
+                automationPage.Draw();
+            }
+
+            return;
+        }
+
         if (Config.GlamourerTab == 1)
         {
-            wardrobeTab ??= new WardrobeTab(plugin, plugin.Wardrobe, textureCache, zoomWindow, previewRootDirectory);
+            wardrobeTab ??= new WardrobeTab(plugin, plugin.Wardrobe, textureCache, zoomWindow, previewRootDirectory)
+            {
+                StartOutfitWith = piece =>
+                {
+                    Config.GlamourerTab = 0;
+                    plugin.SaveConfiguration();
+                    editor ??= CreateEditor();
+                    editor.OpenNew();
+                    editor.AddPiece(piece);
+                    selected = null;
+                },
+            };
             wardrobeTab.Draw(searchFilter, ImGui.GetContentRegionAvail().Y - footer);
             wardrobeTab.DrawFooter();
             return;
@@ -126,7 +350,7 @@ internal sealed class GlamourerPreviewWindow : Window
         var detailsWidth = Config.GlamourerShowDetails && !editor.Active ? 300f * S : 0f;
         var height = ImGui.GetContentRegionAvail().Y - footer;
 
-        if (Config.GlamourerShowSidebar)
+        if (Config.GlamourerShowSidebar && !(Config.EditorCompact && editor.Active))
         {
             using (var sidebar = ImRaii.Child("##wardrobeDrawers", new Vector2(210f * S, height), true))
             {
@@ -144,7 +368,11 @@ internal sealed class GlamourerPreviewWindow : Window
             if (grid)
             {
                 C4tTheme.DrawWatermark(plugin);
-                if (editor.Active)
+                if (lookEditor?.Active == true)
+                {
+                    lookEditor.Draw(ImGui.GetContentRegionAvail().Y);
+                }
+                else if (editor.Active)
                 {
                     editor.Draw(ImGui.GetContentRegionAvail().Y);
                 }
@@ -158,7 +386,7 @@ internal sealed class GlamourerPreviewWindow : Window
         if (detailsWidth > 0)
         {
             ImGui.SameLine();
-            using var details = ImRaii.Child("##wardrobeDetails", new Vector2(detailsWidth, height), true);
+            using var details = ImRaii.Child("##wardrobeDetails", new Vector2(detailsWidth, height), true, ImGuiWindowFlags.AlwaysVerticalScrollbar);
             if (details)
             {
                 DrawDetails();
@@ -166,6 +394,38 @@ internal sealed class GlamourerPreviewWindow : Window
         }
 
         DrawFooter();
+        DrawDesignDeletePopup();
+    }
+
+    private Guid? designToDelete;
+    private bool openDesignDelete;
+
+    private void DrawDesignDeletePopup()
+    {
+        if (openDesignDelete)
+        {
+            openDesignDelete = false;
+            ImGui.OpenPopup("##deleteDesignCtx");
+        }
+
+        var name = designToDelete is { } id && designs.TryGetValue(id, out var d) ? d.DisplayName : string.Empty;
+        if (UiKit.ConfirmPopup("##deleteDesignCtx", Loc.T("Outfit.DeleteConfirm", name), Loc.T("Outfit.Delete")) && designToDelete is { } target)
+        {
+            DeleteDesign(target);
+            designToDelete = null;
+        }
+    }
+
+    private void AskDeleteDesign(Guid guid)
+    {
+        if (ImGui.GetIO().KeyCtrl)
+        {
+            DeleteDesign(guid);
+            return;
+        }
+
+        designToDelete = guid;
+        openDesignDelete = true;
     }
 
     private void DrawToolbar()
@@ -175,16 +435,26 @@ internal sealed class GlamourerPreviewWindow : Window
             ImGui.TextColored(UiKit.Glow, Loc.T("Wardrobe.Title"));
         }
 
-        ImGui.SameLine(0, 16f * S);
+        FitSameLine(12f * S, 160f * S);
+        profilesPanel ??= new ProfilesPanel(plugin) { BaseLooks = BaseLookList };
+        profilesPanel.DrawSelector();
+
+        var tabLabels = new[] { Loc.T("Manager.TabDesigns"), Loc.T("Manager.TabWardrobe"), Loc.T("Manager.TabAutomation") };
+        FitSameLine(12f * S, tabLabels.Sum(l => ImGui.CalcTextSize(l).X + 30f * S));
         ImGui.SetCursorPosY(ImGui.GetCursorPosY() + 4f * S);
-        Segment("##managerTab", new[] { Loc.T("Manager.TabDesigns"), Loc.T("Manager.TabWardrobe") }, Config.GlamourerTab, i =>
+        Segment("##managerTab", tabLabels, Config.GlamourerTab, i =>
         {
             Config.GlamourerTab = i;
             plugin.SaveConfiguration();
         });
 
-        ImGui.SameLine(0, 14f * S);
-        ImGui.SetNextItemWidth(MathF.Min(240f * S, ImGui.GetContentRegionAvail().X * 0.25f));
+        if (Config.GlamourerTab == 2)
+        {
+            return;
+        }
+
+        FitSameLine(14f * S, 140f * S);
+        ImGui.SetNextItemWidth(MathF.Max(140f * S, MathF.Min(240f * S, ImGui.GetContentRegionAvail().X * 0.25f)));
         ImGui.InputTextWithHint("##wardrobeSearch", Config.GlamourerTab == 1 ? Loc.T("Pieces.Search") : Loc.T("Wardrobe.Search"), ref searchFilter, 200);
 
         if (Config.GlamourerTab == 1)
@@ -193,18 +463,7 @@ internal sealed class GlamourerPreviewWindow : Window
             return;
         }
 
-        ImGui.SameLine(0, 14f * S);
-        Segment("##wardrobeTarget", new[] { Loc.T("Wardrobe.ApplySelf"), Loc.T("Wardrobe.ApplyTarget") }, Config.GlamourerApplyToTarget ? 1 : 0, i =>
-        {
-            Config.GlamourerApplyToTarget = i == 1;
-            plugin.SaveConfiguration();
-        });
-        if (ImGui.IsItemHovered())
-        {
-            ImGui.SetTooltip(Loc.T("Wardrobe.ApplyWhoTooltip"));
-        }
-
-        ImGui.SameLine(0, 14f * S);
+        FitSameLine(14f * S, 140f * S);
         var sorts = new[] { Loc.T("Wardrobe.SortName"), Loc.T("Wardrobe.SortRecent") };
         ImGui.SetNextItemWidth(140f * S);
         var sort = Config.GlamourerSort;
@@ -220,7 +479,7 @@ internal sealed class GlamourerPreviewWindow : Window
     private void ToolbarRight(bool refresh)
     {
         var right = ImGui.GetWindowContentRegionMax().X;
-        var icons = new List<FontAwesomeIcon> { FontAwesomeIcon.Bars, FontAwesomeIcon.Crop, FontAwesomeIcon.Columns };
+        var icons = new List<FontAwesomeIcon> { FontAwesomeIcon.UndoAlt, FontAwesomeIcon.Bars, FontAwesomeIcon.Crop, FontAwesomeIcon.Columns };
         if (refresh)
         {
             icons.Add(FontAwesomeIcon.Sync);
@@ -237,7 +496,25 @@ internal sealed class GlamourerPreviewWindow : Window
         }
 
         buttons -= spacing;
-        ImGui.SameLine(MathF.Max(ImGui.GetCursorPosX() + 8f * S, right - buttons - 2f * S));
+        ImGui.SameLine();
+        if (ImGui.GetCursorPosX() + 8f * S > right - buttons - 2f * S)
+        {
+            ImGui.NewLine();
+        }
+
+        ImGui.SetCursorPosX(MathF.Max(ImGui.GetCursorPosX(), right - buttons - 2f * S));
+        if (ImGuiComponents.IconButton(FontAwesomeIcon.UndoAlt))
+        {
+            var error = plugin.Wardrobe.RevertToGame();
+            SetStatus(error ?? Loc.T("Wardrobe.VanillaDone"), error != null);
+        }
+
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(Loc.T("Wardrobe.VanillaTooltip"));
+        }
+
+        ImGui.SameLine();
         ImGui.SetNextItemWidth(120f * S);
         var cardSize = Config.GlamourerCardSize;
         if (ImGui.SliderFloat("##wardrobeSize", ref cardSize, 100f, 260f, string.Empty))
@@ -313,6 +590,15 @@ internal sealed class GlamourerPreviewWindow : Window
         }
     }
 
+    private static void FitSameLine(float spacing, float width)
+    {
+        ImGui.SameLine(0, spacing);
+        if (ImGui.GetContentRegionAvail().X < width)
+        {
+            ImGui.NewLine();
+        }
+    }
+
     private static void Segment(string id, string[] labels, int active, Action<int> select)
     {
         var clicked = UiKit.Segmented(id, labels, active);
@@ -361,10 +647,31 @@ internal sealed class GlamourerPreviewWindow : Window
         DrawerEntry(MissingKey, FontAwesomeIcon.Image, Loc.T("Wardrobe.NoImage"), missing, null);
 
         ImGui.Spacing();
-        ImGui.TextDisabled(Loc.T("Wardrobe.Folders").ToUpperInvariant());
-        ImGui.Spacing();
-        var root = BuildFolders();
-        DrawFolderLevel(root, string.Empty, 0);
+        var showAll = Config.GlamourerShowAllDesigns;
+        if (ImGui.Checkbox(Loc.T("Wardrobe.ShowAllDesigns"), ref showAll))
+        {
+            Config.GlamourerShowAllDesigns = showAll;
+            plugin.SaveConfiguration();
+            if (!showAll && drawer != MineKey && drawer != BaseKey && drawer != AllKey && drawer != FavoritesKey && drawer != RecentKey && drawer != MissingKey)
+            {
+                drawer = MineKey;
+            }
+
+            Refresh();
+        }
+
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetTooltip(Loc.T("Wardrobe.ShowAllDesignsTooltip"));
+        }
+
+        if (showAll)
+        {
+            ImGui.Spacing();
+            ImGui.TextDisabled(Loc.T("Wardrobe.Folders").ToUpperInvariant());
+            ImGui.Spacing();
+            DrawFolderLevel(BuildFolders(), string.Empty, 0);
+        }
     }
 
     private void DrawerEntry(string key, FontAwesomeIcon icon, string label, int count, Vector4? iconColor, int depth = 0, bool? expandable = null, bool expanded = false)
@@ -376,14 +683,17 @@ internal sealed class GlamourerPreviewWindow : Window
         var clicked = ImGui.InvisibleButton("##drawer" + key, new Vector2(width, height));
         var hovered = ImGui.IsItemHovered();
         var drawList = ImGui.GetWindowDrawList();
-        if (active || hovered)
+        var hover = Motion.Towards("gd" + key, hovered);
+        var on = Motion.Towards("gda" + key, active);
+        var fill = MathF.Max(hover * 0.12f, on * 0.25f);
+        if (fill > 0.005f)
         {
-            drawList.AddRectFilled(pos, pos + new Vector2(width, height), ImGui.GetColorU32(UiKit.Accent with { W = active ? 0.25f : 0.1f }), 6f * S);
+            drawList.AddRectFilled(pos, pos + new Vector2(width, height), ImGui.GetColorU32(UiKit.Accent with { W = fill }), 6f * S);
         }
 
-        if (active)
+        if (on > 0.01f)
         {
-            drawList.AddRectFilled(pos, pos + new Vector2(3f * S, height), ImGui.GetColorU32(UiKit.Accent), 2f * S);
+            drawList.AddRectFilled(pos + new Vector2(0f, height * (1f - on) / 2f), pos + new Vector2(3f * S, height * (1f + on) / 2f), ImGui.GetColorU32(UiKit.Accent with { W = on }), 2f * S);
         }
 
         var x = pos.X + 8f * S + depth * 12f * S;
@@ -494,6 +804,7 @@ internal sealed class GlamourerPreviewWindow : Window
 
         Config.GlamourerFavorites.Remove(guid);
         Config.GlamourerRecent.Remove(guid);
+        Config.OutfitTags.Remove(guid);
         foreach (var key in Config.DefaultBaseLooks.Where(p => p.Value == guid).Select(p => p.Key).ToList())
         {
             Config.DefaultBaseLooks.Remove(key);
@@ -635,41 +946,13 @@ internal sealed class GlamourerPreviewWindow : Window
 
     private OutfitEditor CreateEditor()
     {
-        var created = new OutfitEditor(plugin, plugin.Wardrobe, textureCache, previewRootDirectory) { BaseLooks = BaseLookList };
+        var created = new OutfitEditor(plugin, plugin.Wardrobe, textureCache, previewRootDirectory) { BaseLooks = BaseLookList, ToggleCompact = ToggleCompact };
         created.Saved += (oldId, newId) =>
         {
             if (oldId is { } from && newId is { } to)
             {
-                for (var i = 0; i < Config.GlamourerFavorites.Count; i++)
-                {
-                    if (Config.GlamourerFavorites[i] == from)
-                    {
-                        Config.GlamourerFavorites[i] = to;
-                    }
-                }
-
-                for (var i = 0; i < Config.GlamourerRecent.Count; i++)
-                {
-                    if (Config.GlamourerRecent[i] == from)
-                    {
-                        Config.GlamourerRecent[i] = to;
-                    }
-                }
-
-                try
-                {
-                    var source = Path.Combine(previewRootDirectory, from.ToString());
-                    var target = Path.Combine(previewRootDirectory, to.ToString());
-                    if (Directory.Exists(source) && !Directory.Exists(target))
-                    {
-                        Directory.Move(source, target);
-                    }
-                }
-                catch (Exception)
-                {
-                }
-
-                plugin.SaveConfiguration();
+                MovePreviews(from, to);
+                plugin.RemapDesign(from, to);
             }
 
             selected = newId;
@@ -696,7 +979,13 @@ internal sealed class GlamourerPreviewWindow : Window
         if (!string.IsNullOrWhiteSpace(searchFilter))
         {
             query = designs.Keys.Where(g => designs[g].DisplayName.Contains(searchFilter, StringComparison.OrdinalIgnoreCase)
-                || designs[g].FullPath.Contains(searchFilter, StringComparison.OrdinalIgnoreCase));
+                || designs[g].FullPath.Contains(searchFilter, StringComparison.OrdinalIgnoreCase)
+                || TagsOf(g).Any(t => t.Contains(searchFilter, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        if (filter.Active)
+        {
+            query = query.Where(g => filter.Matches(TagsOf(g), () => DesignColors(g)));
         }
 
         if (drawer == RecentKey && string.IsNullOrWhiteSpace(searchFilter))
@@ -716,13 +1005,82 @@ internal sealed class GlamourerPreviewWindow : Window
         return query.OrderBy(g => designs[g].DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
+    private IReadOnlyCollection<string> TagsOf(Guid guid) => Config.OutfitTags.TryGetValue(guid, out var tags) ? tags : Array.Empty<string>();
+
+    private IEnumerable<string> KnownTags() => Config.OutfitTags.Values.SelectMany(t => t).Concat(Config.WardrobePieces.SelectMany(p => p.Tags));
+
+    private HashSet<int> DesignColors(Guid guid)
+    {
+        var now = Environment.TickCount64;
+        if (designColors.TryGetValue(guid, out var cached) && now - cached.At < 30000)
+        {
+            return cached.Colors;
+        }
+
+        var design = plugin.Designs.Load(guid);
+        var colors = design == null
+            ? new HashSet<int>()
+            : TagFilter.ColorsOf(design.Items.SelectMany(i => new[] { i.Stain1, i.Stain2 }), plugin.Wardrobe.Stains());
+        designColors[guid] = (now, colors);
+        return colors;
+    }
+
+    private string? repairStatus;
+
+    private void DrawRepairHint()
+    {
+        var repair = plugin.ModRepair;
+        repair.ScanIfDue();
+        if (repair.Problems.Count > 0)
+        {
+            var names = repair.Problems.Select(p => p.ModName).Distinct(StringComparer.OrdinalIgnoreCase).Take(4).ToList();
+            var designsCount = repair.Problems.Select(p => p.File).Distinct().Count();
+            UiKit.Callout(FontAwesomeIcon.Unlink, UiKit.Warn, Loc.T("Repair.Hint", designsCount, string.Join(", ", names)));
+            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Wrench, Loc.T("Repair.Button")))
+            {
+                var (fixedCount, removed, unresolved) = repair.Repair();
+                repairStatus = Loc.T("Repair.Done", fixedCount, removed) + (unresolved.Count > 0 ? " " + Loc.T("Repair.Unresolved", string.Join(", ", unresolved)) : string.Empty);
+                Refresh();
+            }
+
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip(Loc.T("Repair.Tooltip"));
+            }
+
+            ImGui.SameLine();
+            if (ImGui.SmallButton(Loc.T("Repair.Rescan")))
+            {
+                repair.ScanIfDue(true);
+            }
+        }
+
+        if (repairStatus != null)
+        {
+            ImGui.TextColored(UiKit.Good, repairStatus);
+        }
+
+        if (repair.RestartPending)
+        {
+            UiKit.Hint(Loc.T("Repair.Restart"));
+        }
+    }
+
     private void DrawGrid()
     {
+        DrawRepairHint();
+        filter.Draw("designs", Config.OutfitTags.Where(t => designs.ContainsKey(t.Key)).SelectMany(t => t.Value));
+        ImGui.Spacing();
         var visible = VisibleDesigns();
         if (visible.Count == 0)
         {
-            ImGui.Spacing();
-            UiKit.Hint(drawer == MineKey ? Loc.T("Outfit.NoneYet") : drawer == FavoritesKey ? Loc.T("Wardrobe.NoFavorites") : drawer == RecentKey ? Loc.T("Wardrobe.NoRecent") : Loc.T("GlamourerPreview.Grid.Empty"));
+            var emptyIcon = drawer == FavoritesKey ? FontAwesomeIcon.Star : drawer == RecentKey ? FontAwesomeIcon.History : drawer == MineKey ? FontAwesomeIcon.Tshirt : FontAwesomeIcon.Search;
+            var emptyText = drawer == MineKey ? Loc.T("Outfit.NoneYet") : drawer == FavoritesKey ? Loc.T("Wardrobe.NoFavorites") : drawer == RecentKey ? Loc.T("Wardrobe.NoRecent") : Loc.T("GlamourerPreview.Grid.Empty");
+            UiKit.EmptyState(emptyIcon, Loc.T("Wardrobe.EmptyTitle"), emptyText, drawer == MineKey ? Loc.T("Outfit.NewButton") : null, drawer == MineKey ? () =>
+            {
+                editor?.OpenNew();
+                selected = null;
+            } : null);
             return;
         }
 
@@ -737,6 +1095,7 @@ internal sealed class GlamourerPreviewWindow : Window
         cardSize.X += MathF.Max(0f, MathF.Min(extra, 40f * S));
         imageHeight = cardSize.X * 4f / 3f;
         cardSize.Y = imageHeight + nameHeight;
+        ImGui.Dummy(new Vector2(1f, 3f * S));
 
         for (var index = 0; index < visible.Count; index++)
         {
@@ -767,19 +1126,25 @@ internal sealed class GlamourerPreviewWindow : Window
         var hovered = ImGui.IsItemHovered();
         var doubleClicked = hovered && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left);
         DrawApplyContextMenu(guid);
+        var anim = "ds" + guid;
+        var h = Motion.Towards(anim, hovered);
+        var sel = Motion.Towards(anim + "s", selected == guid);
+        pos -= new Vector2(0f, 3f * S * h);
+        max = pos + size;
 
         var drawList = ImGui.GetWindowDrawList();
         var rounding = 10f * S;
         var isSelected = selected == guid;
         var isFavorite = Config.GlamourerFavorites.Contains(guid);
-        var isWorn = Config.GlamourerRecent.Count > 0 && Config.GlamourerRecent[0] == guid;
+        var isWorn = wornTracker is { Available: true } tracker ? tracker.Worn == guid : Config.GlamourerRecent.Count > 0 && Config.GlamourerRecent[0] == guid;
         var accent = UiKit.Accent;
         var imageMax = new Vector2(max.X, pos.Y + imageHeight);
 
-        drawList.AddRectFilled(pos, max, ImGui.GetColorU32(new Vector4(1f, 1f, 1f, hovered ? 0.07f : 0.04f)), rounding);
+        Motion.Shadow(drawList, pos, max, rounding, h);
+        drawList.AddRectFilled(pos, max, ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 0.04f + (0.04f * h))), rounding);
         drawList.AddRectFilled(pos, imageMax, ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 0.35f)), rounding, ImDrawFlags.RoundCornersTop);
 
-        var texture = GetPreviewPath(guid) is { } path ? textureCache.GetOrLoad(path) : null;
+        var texture = CurrentImage(guid) is { } path ? textureCache.GetOrLoad(path) : null;
         if (texture != null && texture.Width > 0 && texture.Height > 0)
         {
             DrawImage(drawList, texture, pos, imageMax, rounding);
@@ -800,42 +1165,80 @@ internal sealed class GlamourerPreviewWindow : Window
             drawList.AddText(new Vector2((pos.X + max.X - hintSize.X) / 2f, (pos.Y + imageMax.Y) / 2f + 18f * S), ImGui.GetColorU32(UiKit.Muted), hint);
         }
 
+        var galleryCount = Gallery(guid).Count;
+        Rect? prevRect = null;
+        Rect? nextRect = null;
+        if (galleryCount > 1)
+        {
+            var current = ((galleryIndex.GetValueOrDefault(guid) % galleryCount) + galleryCount) % galleryCount;
+            var dotY = pos.Y + 12f * S;
+            var dotsWidth = galleryCount * 10f * S;
+            for (var i = 0; i < galleryCount; i++)
+            {
+                var center = new Vector2(pos.X + (size.X - dotsWidth) / 2f + 5f * S + i * 10f * S, dotY);
+                drawList.AddCircleFilled(center, (i == current ? 3.5f : 2.5f) * S, ImGui.GetColorU32(new Vector4(1f, 1f, 1f, i == current ? 0.95f : 0.45f)));
+            }
+
+            if (h > 0.01f)
+            {
+                var arrowSize = new Vector2(24f, 34f) * S;
+                var midY = pos.Y + imageHeight / 2f - arrowSize.Y / 2f;
+                prevRect = new Rect(new Vector2(pos.X + 4f * S, midY), new Vector2(pos.X + 4f * S, midY) + arrowSize);
+                nextRect = new Rect(new Vector2(max.X - 4f * S - arrowSize.X, midY), new Vector2(max.X - 4f * S, midY + arrowSize.Y));
+                foreach (var (rect, icon) in new[] { (prevRect.Value, FontAwesomeIcon.ChevronLeft), (nextRect.Value, FontAwesomeIcon.ChevronRight) })
+                {
+                    var over = hovered && ImGui.IsMouseHoveringRect(rect.Min, rect.Max);
+                    drawList.AddRectFilled(rect.Min, rect.Max, ImGui.GetColorU32(new Vector4(0f, 0f, 0f, (over ? 0.65f : 0.4f) * h)), 8f * S);
+                    using (ImRaii.PushFont(UiBuilder.IconFont))
+                    {
+                        var glyph = icon.ToIconString();
+                        var glyphSize = ImGui.CalcTextSize(glyph);
+                        drawList.AddText((rect.Min + rect.Max - glyphSize) / 2f, ImGui.GetColorU32(new Vector4(1f, 1f, 1f, h)), glyph);
+                    }
+                }
+            }
+        }
+
+        if (photoDesign == guid)
+        {
+            var label = Loc.T(photoStep == 2 ? "Outfit.PhotoBackShort" : "Outfit.PhotoFrontShort");
+            var labelSize = ImGui.CalcTextSize(label);
+            var center = (pos + imageMax) / 2f;
+            drawList.AddRectFilled(center - labelSize / 2f - new Vector2(10f, 6f) * S, center + labelSize / 2f + new Vector2(10f, 6f) * S, ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 0.7f)), 10f * S);
+            drawList.AddText(center - labelSize / 2f, ImGui.GetColorU32(accent), label);
+        }
+
         var gradientTop = imageMax.Y - 40f * S;
         drawList.AddRectFilledMultiColor(new Vector2(pos.X, gradientTop), imageMax, 0, 0, ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 0.55f)), ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 0.55f)));
 
         var starRect = (Min: new Vector2(max.X - 30f * S, pos.Y + 6f * S), Max: new Vector2(max.X - 6f * S, pos.Y + 30f * S));
         var starHovered = hovered && ImGui.IsMouseHoveringRect(starRect.Min, starRect.Max);
-        if (isFavorite || hovered)
+        var starAlpha = isFavorite ? 1f : h;
+        var starPop = Motion.Towards(anim + "star", starHovered, 20f);
+        if (starAlpha > 0.01f)
         {
-            drawList.AddRectFilled(starRect.Min, starRect.Max, ImGui.GetColorU32(new Vector4(0f, 0f, 0f, starHovered ? 0.7f : 0.45f)), 12f * S);
+            drawList.AddRectFilled(starRect.Min, starRect.Max, ImGui.GetColorU32(new Vector4(0f, 0f, 0f, (0.45f + (0.25f * starPop)) * starAlpha)), 12f * S);
             using (ImRaii.PushFont(UiBuilder.IconFont))
             {
                 var star = FontAwesomeIcon.Star.ToIconString();
-                var starSize = ImGui.CalcTextSize(star);
-                var starColor = isFavorite ? FavoriteColor : new Vector4(1f, 1f, 1f, starHovered ? 0.9f : 0.5f);
-                drawList.AddText((starRect.Min + starRect.Max - starSize) / 2f, ImGui.GetColorU32(starColor), star);
+                var starScale = 1f + (0.15f * starPop);
+                var starSize = ImGui.CalcTextSize(star) * starScale;
+                var starColor = isFavorite ? FavoriteColor : new Vector4(1f, 1f, 1f, 0.5f + (0.4f * starPop));
+                drawList.AddText(UiBuilder.IconFont, ImGui.GetFontSize() * starScale, (starRect.Min + starRect.Max - starSize) / 2f, ImGui.GetColorU32(starColor with { W = starColor.W * starAlpha }), star);
             }
         }
 
-        if (isWorn)
-        {
-            var badge = Loc.T("Wardrobe.Worn");
-            var badgeSize = ImGui.CalcTextSize(badge);
-            var badgePos = pos + new Vector2(8f * S, 8f * S);
-            drawList.AddRectFilled(badgePos, badgePos + badgeSize + new Vector2(14f, 6f) * S, ImGui.GetColorU32(UiKit.Good with { W = 0.85f }), 10f * S);
-            drawList.AddText(badgePos + new Vector2(7f, 3f) * S, ImGui.GetColorU32(new Vector4(0.05f, 0.1f, 0.05f, 1f)), badge);
-        }
-
         Rect? wearRect = null;
-        if (hovered)
+        if (h > 0.01f)
         {
-            var label = IsBase(design.FullPath) ? Loc.T("Base.Load") : Config.GlamourerApplyToTarget ? Loc.T("Wardrobe.WearTarget") : Loc.T("Wardrobe.Wear");
+            var label = IsBase(design.FullPath) ? Loc.T("Base.Load") : Loc.T("Wardrobe.Wear");
             var labelSize = ImGui.CalcTextSize(label);
             var buttonSize = new Vector2(MathF.Min(size.X - 20f * S, labelSize.X + 44f * S), labelSize.Y + 12f * S);
-            var buttonMin = new Vector2(pos.X + (size.X - buttonSize.X) / 2f, imageMax.Y - buttonSize.Y - 10f * S);
-            wearRect = new Rect(buttonMin, buttonMin + buttonSize);
-            var wearHovered = ImGui.IsMouseHoveringRect(buttonMin, buttonMin + buttonSize);
-            drawList.AddRectFilled(buttonMin, buttonMin + buttonSize, ImGui.GetColorU32(accent with { W = wearHovered ? 1f : 0.85f }), buttonSize.Y / 2f);
+            var buttonMin = new Vector2(pos.X + (size.X - buttonSize.X) / 2f, imageMax.Y - buttonSize.Y - 10f * S + ((1f - h) * 8f * S));
+            wearRect = hovered && h > 0.5f ? new Rect(buttonMin, buttonMin + buttonSize) : null;
+            var wearHovered = wearRect != null && ImGui.IsMouseHoveringRect(buttonMin, buttonMin + buttonSize);
+            var push = Motion.Towards(anim + "w", wearHovered, 20f);
+            drawList.AddRectFilled(buttonMin, buttonMin + buttonSize, ImGui.GetColorU32(accent with { W = (0.8f + (0.2f * push)) * h }), buttonSize.Y / 2f);
             float iconWidth;
             using (ImRaii.PushFont(UiBuilder.IconFont))
             {
@@ -843,29 +1246,56 @@ internal sealed class GlamourerPreviewWindow : Window
                 var iconSize = ImGui.CalcTextSize(icon);
                 iconWidth = iconSize.X;
                 var startX = buttonMin.X + (buttonSize.X - iconWidth - 8f * S - labelSize.X) / 2f;
-                drawList.AddText(new Vector2(startX, buttonMin.Y + (buttonSize.Y - iconSize.Y) / 2f), ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 1f)), icon);
+                drawList.AddText(new Vector2(startX, buttonMin.Y + (buttonSize.Y - iconSize.Y) / 2f), ImGui.GetColorU32(new Vector4(1f, 1f, 1f, h)), icon);
             }
 
             var labelX = buttonMin.X + (buttonSize.X - iconWidth - 8f * S - labelSize.X) / 2f + iconWidth + 8f * S;
-            drawList.AddText(new Vector2(labelX, buttonMin.Y + 6f * S), ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 1f)), label);
+            drawList.AddText(new Vector2(labelX, buttonMin.Y + 6f * S), ImGui.GetColorU32(new Vector4(1f, 1f, 1f, h)), label);
         }
 
         var x = pos.X + 10f * S;
         var y = imageMax.Y + 7f * S;
         drawList.AddCircleFilled(new Vector2(x + 3f * S, y + ImGui.GetTextLineHeight() / 2f), 3.5f * S, design.DisplayColor);
         UiKit.FitText(drawList, new Vector2(x + 12f * S, y), max.X - 8f * S, ImGui.GetColorU32(ImGuiCol.Text), design.DisplayName);
-        var folder = FolderOf(design.FullPath);
-        if (folder.Length > 0)
+        var secondLine = new Vector2(x + 12f * S, y + ImGui.GetTextLineHeight() + 2f * S);
+        if (isWorn)
         {
-            UiKit.FitText(drawList, new Vector2(x + 12f * S, y + ImGui.GetTextLineHeight() + 2f * S), max.X - 8f * S, ImGui.GetColorU32(UiKit.Muted), folder);
+            using (ImRaii.PushFont(UiBuilder.IconFont))
+            {
+                var check = FontAwesomeIcon.CheckCircle.ToIconString();
+                var checkSize = ImGui.CalcTextSize(check) * 0.85f;
+                drawList.AddText(UiBuilder.IconFont, ImGui.GetFontSize() * 0.85f, secondLine + new Vector2(0f, (ImGui.GetTextLineHeight() - checkSize.Y) / 2f), ImGui.GetColorU32(UiKit.Good), check);
+                secondLine.X += checkSize.X + 5f * S;
+            }
+
+            UiKit.FitText(drawList, secondLine, max.X - 8f * S, ImGui.GetColorU32(UiKit.Good), Loc.T("Wardrobe.Worn"));
+        }
+        else
+        {
+            var folder = FolderOf(design.FullPath);
+            if (folder.Length > 0)
+            {
+                UiKit.FitText(drawList, secondLine, max.X - 8f * S, ImGui.GetColorU32(UiKit.Muted), folder);
+            }
         }
 
-        var border = isSelected ? accent : hovered ? accent with { W = 0.6f } : new Vector4(1f, 1f, 1f, 0.07f);
-        drawList.AddRect(pos, max, ImGui.GetColorU32(border), rounding, ImDrawFlags.None, isSelected ? 2f : 1f);
+        var border = Motion.Mix(isWorn ? UiKit.Good with { W = 0.55f } : new Vector4(1f, 1f, 1f, 0.07f), accent with { W = 0.7f }, h);
+        border = Motion.Mix(border, accent, sel);
+        drawList.AddRect(pos, max, ImGui.GetColorU32(border), rounding, ImDrawFlags.None, 1f + sel);
+        Motion.Glow(drawList, pos, max, rounding, UiKit.Good, Motion.FlashValue(anim));
+        _ = isSelected;
 
         if (clicked)
         {
-            if (starHovered)
+            if (prevRect is { } prev && ImGui.IsMouseHoveringRect(prev.Min, prev.Max))
+            {
+                StepGallery(guid, -1);
+            }
+            else if (nextRect is { } next && ImGui.IsMouseHoveringRect(next.Min, next.Max))
+            {
+                StepGallery(guid, 1);
+            }
+            else if (starHovered)
             {
                 ToggleFavorite(guid);
             }
@@ -944,7 +1374,7 @@ internal sealed class GlamourerPreviewWindow : Window
         var imageClicked = ImGui.InvisibleButton("##detailImage", new Vector2(width, imageHeight));
         var imageHovered = ImGui.IsItemHovered();
         drawList.AddRectFilled(pos, pos + new Vector2(width, imageHeight), ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 0.35f)), 8f * S);
-        var texture = GetPreviewPath(guid) is { } path ? textureCache.GetOrLoad(path) : null;
+        var texture = CurrentImage(guid) is { } path ? textureCache.GetOrLoad(path) : null;
         if (texture != null && texture.Width > 0 && texture.Height > 0)
         {
             var scale = MathF.Min(width / texture.Width, imageHeight / texture.Height);
@@ -959,13 +1389,46 @@ internal sealed class GlamourerPreviewWindow : Window
             drawList.AddText(pos + new Vector2((width - hintSize.X) / 2f, imageHeight / 2f), ImGui.GetColorU32(UiKit.Muted), hint);
         }
 
+        var galleryCount = Gallery(guid).Count;
+        var arrowClicked = false;
+        if (galleryCount > 1)
+        {
+            var current = ((galleryIndex.GetValueOrDefault(guid) % galleryCount) + galleryCount) % galleryCount;
+            var dotsWidth = galleryCount * 12f * S;
+            for (var i = 0; i < galleryCount; i++)
+            {
+                var center = new Vector2(pos.X + (width - dotsWidth) / 2f + 6f * S + i * 12f * S, pos.Y + imageHeight - 12f * S);
+                drawList.AddCircleFilled(center, (i == current ? 4f : 3f) * S, ImGui.GetColorU32(new Vector4(1f, 1f, 1f, i == current ? 0.95f : 0.45f)));
+            }
+
+            var arrowSize = new Vector2(28f, 40f) * S;
+            var midY = pos.Y + imageHeight / 2f - arrowSize.Y / 2f;
+            foreach (var (at, icon, delta) in new[] { (new Vector2(pos.X + 6f * S, midY), FontAwesomeIcon.ChevronLeft, -1), (new Vector2(pos.X + width - 6f * S - arrowSize.X, midY), FontAwesomeIcon.ChevronRight, 1) })
+            {
+                var over = imageHovered && ImGui.IsMouseHoveringRect(at, at + arrowSize);
+                if (over && imageClicked)
+                {
+                    StepGallery(guid, delta);
+                    arrowClicked = true;
+                }
+
+                drawList.AddRectFilled(at, at + arrowSize, ImGui.GetColorU32(new Vector4(0f, 0f, 0f, over ? 0.65f : 0.4f)), 8f * S);
+                using (ImRaii.PushFont(UiBuilder.IconFont))
+                {
+                    var glyph = icon.ToIconString();
+                    var glyphSize = ImGui.CalcTextSize(glyph);
+                    drawList.AddText(at + (arrowSize - glyphSize) / 2f, ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 0.95f)), glyph);
+                }
+            }
+        }
+
         if (imageHovered)
         {
             drawList.AddRect(pos, pos + new Vector2(width, imageHeight), ImGui.GetColorU32(UiKit.Accent), 8f * S, ImDrawFlags.None, 1.5f);
             ImGui.SetTooltip(Loc.T("Wardrobe.ZoomHint"));
         }
 
-        if (imageClicked)
+        if (imageClicked && !arrowClicked)
         {
             zoomWindow.Open(guid, design.DisplayName);
         }
@@ -988,7 +1451,7 @@ internal sealed class GlamourerPreviewWindow : Window
         using (ImRaii.PushColor(ImGuiCol.Button, UiKit.Accent with { W = 0.7f }))
         using (ImRaii.PushColor(ImGuiCol.ButtonHovered, UiKit.Accent with { W = 0.9f }))
         {
-            var mainLabel = IsBase(design.FullPath) ? Loc.T("Base.Load") : Config.GlamourerApplyToTarget ? Loc.T("Wardrobe.WearTarget") : Loc.T("Wardrobe.Wear");
+            var mainLabel = IsBase(design.FullPath) ? Loc.T("Base.Load") : Loc.T("Wardrobe.Wear");
             if (ImGui.Button(mainLabel + "##wearAll", new Vector2(-1, ImGui.GetFrameHeight() * 1.3f)))
             {
                 Wear(guid, ApplyFlagEx.DesignDefault);
@@ -1076,6 +1539,27 @@ internal sealed class GlamourerPreviewWindow : Window
             ImGui.SetTooltip(IsMine(design.FullPath) ? Loc.T("Outfit.EditTooltip") : Loc.T("Outfit.CopyTooltip"));
         }
 
+        if (IsBase(design.FullPath) && ImGuiComponents.IconButtonWithText(FontAwesomeIcon.UserEdit, Loc.T("Look.EditButton"), null, null, null, new Vector2(-1, 0)))
+        {
+            OpenLookEditor(guid);
+        }
+
+        {
+            var running = photoDesign == guid;
+            using (ImRaii.Disabled(plugin.Screenshots.Pending || objectTable.LocalPlayer == null))
+            {
+                if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.CameraRetro, running ? Loc.T(photoStep == 2 ? "Outfit.PhotoBackShort" : "Outfit.PhotoFrontShort") : Loc.T("Outfit.PhotoMode"), null, null, null, new Vector2(-1, 0)))
+                {
+                    StartOutfitPhotos(guid);
+                }
+            }
+
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            {
+                ImGui.SetTooltip(Loc.T("Outfit.PhotoTooltip"));
+            }
+        }
+
         if (IsBase(design.FullPath) || IsMine(design.FullPath))
         {
             var deleteLabel = IsBase(design.FullPath) ? Loc.T("Base.Delete") : Loc.T("Outfit.Delete");
@@ -1160,56 +1644,95 @@ internal sealed class GlamourerPreviewWindow : Window
 
     private void DrawContextItems(Guid guid)
     {
-        var target = targetManager.Target;
-        if (ImGui.MenuItem(Loc.T("GlamourerPreview.Context.ApplySelfAll")))
+        if (designs.TryGetValue(guid, out var info))
+        {
+            ImGui.TextDisabled(UiKit.Ellipsize(info.DisplayName, 260f * S));
+            ImGui.Separator();
+        }
+
+        if (UiKit.MenuItem(FontAwesomeIcon.Magic, Loc.T("GlamourerPreview.Context.ApplySelfAll")))
         {
             Apply(guid, objectTable.LocalPlayer, ApplyFlagEx.DesignDefault);
         }
 
-        if (ImGui.MenuItem(Loc.T("GlamourerPreview.Context.ApplySelfEquipment")))
+        if (UiKit.MenuItem(FontAwesomeIcon.Tshirt, Loc.T("GlamourerPreview.Context.ApplySelfEquipment")))
         {
             Apply(guid, objectTable.LocalPlayer, ApplyFlag.Once | ApplyFlag.Equipment);
         }
 
-        if (ImGui.MenuItem(Loc.T("GlamourerPreview.Context.ApplySelfCustomization")))
+        if (UiKit.MenuItem(FontAwesomeIcon.UserAlt, Loc.T("GlamourerPreview.Context.ApplySelfCustomization")))
         {
             Apply(guid, objectTable.LocalPlayer, ApplyFlag.Once | ApplyFlag.Customization);
         }
 
         ImGui.Separator();
-        using (ImRaii.Disabled(target == null))
-        {
-            if (ImGui.MenuItem(Loc.T("GlamourerPreview.Context.ApplyTargetAll")))
-            {
-                Apply(guid, target, ApplyFlagEx.DesignDefault);
-            }
-
-            if (ImGui.MenuItem(Loc.T("GlamourerPreview.Context.ApplyTargetEquipment")))
-            {
-                Apply(guid, target, ApplyFlag.Once | ApplyFlag.Equipment);
-            }
-
-            if (ImGui.MenuItem(Loc.T("GlamourerPreview.Context.ApplyTargetCustomization")))
-            {
-                Apply(guid, target, ApplyFlag.Once | ApplyFlag.Customization);
-            }
-        }
-
-        ImGui.Separator();
         var isFavorite = Config.GlamourerFavorites.Contains(guid);
-        if (ImGui.MenuItem(isFavorite ? Loc.T("Wardrobe.Unfavorite") : Loc.T("Wardrobe.Favorite")))
+        if (UiKit.MenuItem(FontAwesomeIcon.Star, isFavorite ? Loc.T("Wardrobe.Unfavorite") : Loc.T("Wardrobe.Favorite"), color: isFavorite ? FavoriteColor : null))
         {
             ToggleFavorite(guid);
         }
 
-        if (ImGui.MenuItem(Loc.T("Wardrobe.SetImage")))
+        if (UiKit.MenuItem(FontAwesomeIcon.Image, Loc.T("Wardrobe.SetImage")))
         {
             zoomWindow.Open(guid, designs[guid].DisplayName);
         }
 
-        if (ImGui.MenuItem(Loc.T("GlamourerPreview.OpenInGlamourer")))
+        if (info.FullPath != null && IsBase(info.FullPath) && UiKit.MenuItem(FontAwesomeIcon.UserEdit, Loc.T("Look.EditButton")))
+        {
+            OpenLookEditor(guid);
+        }
+
+        if (info.FullPath != null && UiKit.MenuItem(FontAwesomeIcon.CameraRetro, Loc.T("Outfit.PhotoMode"), !plugin.Screenshots.Pending && objectTable.LocalPlayer != null))
+        {
+            StartOutfitPhotos(guid);
+        }
+
+        var tags = Config.OutfitTags.TryGetValue(guid, out var existing) ? existing : new List<string>();
+        if (filter.DrawTagMenu(tags, KnownTags()))
+        {
+            if (tags.Count > 0)
+            {
+                Config.OutfitTags[guid] = tags;
+            }
+            else
+            {
+                Config.OutfitTags.Remove(guid);
+            }
+
+            plugin.SaveConfiguration();
+        }
+
+        var mine = info.FullPath != null && IsMine(info.FullPath);
+        var isBase = info.FullPath != null && IsBase(info.FullPath);
+        if (!isBase && UiKit.MenuItem(mine ? FontAwesomeIcon.Edit : FontAwesomeIcon.Copy, mine ? Loc.T("Outfit.EditButton") : Loc.T("Outfit.CopyButton")))
+        {
+            if (editor?.OpenExisting(guid, info.DisplayName) == true)
+            {
+                if (!mine)
+                {
+                    editor.DetachFromOriginal();
+                }
+
+                selected = guid;
+            }
+            else
+            {
+                SetStatus(Loc.T("Outfit.LoadFailed"), true);
+            }
+        }
+
+        if (UiKit.MenuItem(FontAwesomeIcon.ExternalLinkAlt, Loc.T("GlamourerPreview.OpenInGlamourer")))
         {
             glamourerIpc.OpenInGlamourer(guid);
+        }
+
+        if (mine || isBase)
+        {
+            ImGui.Separator();
+            if (UiKit.MenuItem(FontAwesomeIcon.TrashAlt, isBase ? Loc.T("Base.Delete") : Loc.T("Outfit.Delete"), color: UiKit.Bad))
+            {
+                AskDeleteDesign(guid);
+            }
         }
     }
 
@@ -1220,7 +1743,7 @@ internal sealed class GlamourerPreviewWindow : Window
             flags = ApplyFlag.Once | ApplyFlag.Customization;
         }
 
-        var actor = Config.GlamourerApplyToTarget ? targetManager.Target : objectTable.LocalPlayer;
+        var actor = objectTable.LocalPlayer;
         if (actor == null)
         {
             SetStatus(Loc.T("Wardrobe.NoTarget"), true);
@@ -1235,6 +1758,14 @@ internal sealed class GlamourerPreviewWindow : Window
         var result = glamourerIpc.Apply(guid, actor, flags);
         if (result == GlamourerApiEc.Success)
         {
+            Motion.Flash("ds" + guid);
+            string? modError = null;
+            if (actor != null && actor.Address == objectTable.LocalPlayer?.Address && flags.HasFlag(ApplyFlag.Equipment) && plugin.Wardrobe.PenumbraAvailable)
+            {
+                var mods = plugin.Designs.Load(guid)?.Mods ?? new List<WardrobeMod>();
+                modError = plugin.Wardrobe.ApplyOutfitMods(mods);
+            }
+
             SetStatus(Loc.T("Wardrobe.Worn.Status", designs.TryGetValue(guid, out var design) ? design.DisplayName : string.Empty), false);
             if (actor != null && actor.Address == objectTable.LocalPlayer?.Address)
             {
@@ -1247,6 +1778,11 @@ internal sealed class GlamourerPreviewWindow : Window
                 }
 
                 plugin.SaveConfiguration();
+            }
+
+            if (modError != null)
+            {
+                SetStatus(modError, true);
             }
         }
         else
@@ -1330,6 +1866,148 @@ internal sealed class GlamourerPreviewWindow : Window
         return slash > 0 ? fullPath[..slash].Replace("/", " › ") : string.Empty;
     }
 
+    private readonly Dictionary<Guid, (long At, List<string> Paths)> galleryCache = new();
+    private readonly Dictionary<Guid, int> galleryIndex = new();
+    private Guid? photoDesign;
+    private int photoStep;
+    private Newtonsoft.Json.Linq.JObject? photoStateBefore;
+    private List<SessionMod> photoModsBefore = new();
+
+    private List<string> Gallery(Guid guid)
+    {
+        var now = Environment.TickCount64;
+        if (galleryCache.TryGetValue(guid, out var cached) && now - cached.At < 3000)
+        {
+            return cached.Paths;
+        }
+
+        var result = new List<string>();
+        if (GetPreviewPath(guid) is { } main)
+        {
+            result.Add(main);
+        }
+
+        var folder = Path.Combine(previewRootDirectory, guid.ToString(), "gallery");
+        if (Directory.Exists(folder))
+        {
+            result.AddRange(Directory.GetFiles(folder, "*.png").OrderBy(f => f, StringComparer.OrdinalIgnoreCase));
+        }
+
+        galleryCache[guid] = (now, result);
+        return result;
+    }
+
+    private string? CurrentImage(Guid guid)
+    {
+        var gallery = Gallery(guid);
+        if (gallery.Count == 0)
+        {
+            return null;
+        }
+
+        var index = galleryIndex.GetValueOrDefault(guid);
+        return gallery[((index % gallery.Count) + gallery.Count) % gallery.Count];
+    }
+
+    private void StepGallery(Guid guid, int delta) => galleryIndex[guid] = galleryIndex.GetValueOrDefault(guid) + delta;
+
+    private void StartOutfitPhotos(Guid guid)
+    {
+        if (plugin.Screenshots.Pending || objectTable.LocalPlayer == null)
+        {
+            return;
+        }
+
+        photoStateBefore = Config.PhotoRestoreOutfit ? plugin.Wardrobe.CurrentState() : null;
+        photoModsBefore = plugin.Wardrobe.OutfitModsSnapshot();
+        Apply(guid, objectTable.LocalPlayer, ApplyFlagEx.DesignDefault);
+        photoDesign = guid;
+        photoStep = 1;
+        var focused = plugin.Camera.FocusFullBody(false);
+        SetStatus(Loc.T("Outfit.PhotoFront"), false);
+        plugin.Screenshots.Request(3, front =>
+        {
+            SavePhoto(guid, front, false);
+            if (!focused)
+            {
+                FinishPhotos(guid, false);
+                return;
+            }
+
+            photoStep = 2;
+            plugin.Camera.FocusFullBody(true);
+            SetStatus(Loc.T("Outfit.PhotoBack"), false);
+            plugin.Screenshots.Request(2, back =>
+            {
+                SavePhoto(guid, back, true);
+                FinishPhotos(guid, true);
+            }, 0.95f);
+        }, focused ? 0.95f : null);
+    }
+
+    private void SavePhoto(Guid guid, System.Drawing.Bitmap? bitmap, bool back)
+    {
+        if (bitmap == null)
+        {
+            return;
+        }
+
+        try
+        {
+            var folder = Path.Combine(previewRootDirectory, guid.ToString());
+            if (back)
+            {
+                var gallery = Path.Combine(folder, "gallery");
+                Directory.CreateDirectory(gallery);
+                var target = Path.Combine(gallery, "back.png");
+                if (File.Exists(target))
+                {
+                    File.Delete(target);
+                }
+
+                using var copy = new System.Drawing.Bitmap(bitmap);
+                copy.Save(target, System.Drawing.Imaging.ImageFormat.Png);
+            }
+            else
+            {
+                PreviewImageService.ReplacePreview(bitmap, folder);
+            }
+        }
+        catch (Exception)
+        {
+            SetStatus(Loc.T("Outfit.ShotFailed"), true);
+        }
+        finally
+        {
+            bitmap.Dispose();
+        }
+    }
+
+    private void FinishPhotos(Guid guid, bool focused)
+    {
+        if (focused)
+        {
+            plugin.Camera.EndFocus();
+        }
+
+        photoDesign = null;
+        photoStep = 0;
+        if (photoStateBefore is { } before)
+        {
+            photoStateBefore = null;
+            if (plugin.Wardrobe.ApplyState(before))
+            {
+                plugin.Wardrobe.RestoreOutfitMods(photoModsBefore);
+            }
+        }
+
+        previewPathCache.Remove(guid);
+        galleryCache.Remove(guid);
+        galleryIndex[guid] = 0;
+        Motion.Flash("ds" + guid);
+        SetStatus(Loc.T("Outfit.PhotoDone"), false);
+    }
+
     private string? GetPreviewPath(Guid guid)
     {
         if (!previewPathCache.TryGetValue(guid, out var path))
@@ -1347,12 +2025,53 @@ internal sealed class GlamourerPreviewWindow : Window
         {
             Refresh();
         }
+
+        TrackWorn();
+    }
+
+    private void TrackWorn()
+    {
+        wornTracker ??= new WornDesignTracker(plugin);
+        var changed = wornTracker.Update(designs.Keys, Config.GlamourerRecent);
+        if (wornTracker.Available)
+        {
+            plugin.WornDesign = wornTracker.Worn;
+        }
+
+        if (!changed || wornTracker.Worn is not { } worn)
+        {
+            return;
+        }
+
+        var recent = Config.GlamourerRecent;
+        if (recent.Count > 0 && recent[0] == worn)
+        {
+            return;
+        }
+
+        recent.Remove(worn);
+        recent.Insert(0, worn);
+        if (recent.Count > MaxRecent)
+        {
+            recent.RemoveRange(MaxRecent, recent.Count - MaxRecent);
+        }
+
+        plugin.SaveConfiguration();
+        if (designs.TryGetValue(worn, out var info) && !IsBase(info.FullPath))
+        {
+            plugin.Profiles.RememberOutfit(worn);
+        }
     }
 
     private void Refresh()
     {
         var result = glamourerIpc.GetDesignList();
         glamourerAvailable = result != null;
+        if (result != null && !Config.GlamourerShowAllDesigns)
+        {
+            result = result.Where(d => IsMine(d.Value.FullPath) || IsBase(d.Value.FullPath)).ToDictionary(d => d.Key, d => d.Value);
+        }
+
         designs = result ?? designs;
         if (result != null)
         {

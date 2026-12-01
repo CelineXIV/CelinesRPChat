@@ -147,6 +147,8 @@ public class Configuration : IPluginConfiguration
 
     public bool ShowOwnWorldName { get; set; }
 
+    public bool FlatContextMenu { get; set; }
+
     public bool EstateTeleportContextMenuEnabled { get; set; }
 
     public Vector4 ValidCommandColor { get; set; } = new(0.8830769f, 0.44017988f, 0f, 1f);
@@ -438,6 +440,28 @@ public class Configuration : IPluginConfiguration
     public bool SocialGreyOffline { get; set; } = true;
 
     public bool SocialOfflineCollapsed { get; set; }
+
+    public bool SocialPinFavorites { get; set; } = true;
+
+    public bool SocialHighlightZone { get; set; } = true;
+
+    public FriendNotifyMode FriendOnlinePopup { get; set; } = FriendNotifyMode.Off;
+
+    public int FriendPopupSeconds { get; set; } = 6;
+
+    public bool WhisperReplyReminder { get; set; }
+
+    public int WhisperReplyReminderMinutes { get; set; } = 5;
+
+    public bool ChannelPrefixSwitch { get; set; } = true;
+
+    public bool SplitViewEnabled { get; set; }
+
+    public Guid? SplitViewTabId { get; set; }
+
+    public float SplitViewRatio { get; set; } = 0.5f;
+
+    public Dictionary<int, string> FriendGroupNames { get; set; } = new();
 
     public bool ReplaceSocialWindow { get; set; }
 

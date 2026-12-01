@@ -54,6 +54,11 @@ internal sealed class DesignBuilder
             {
                 foreach (var mod in list.OfType<JObject>())
                 {
+                    if (string.Equals((string?)mod["State"], "Disabled", StringComparison.OrdinalIgnoreCase) || (bool?)mod["Enabled"] == false)
+                    {
+                        continue;
+                    }
+
                     var settings = new Dictionary<string, List<string>>();
                     if (mod["Settings"] is JArray groups)
                     {
@@ -104,7 +109,7 @@ internal sealed class DesignBuilder
         }
     }
 
-    private string DesignFolder() => Path.Combine(pi.ConfigDirectory.Parent?.FullName ?? string.Empty, "Glamourer", "designs");
+    internal string DesignFolder() => Path.Combine(pi.ConfigDirectory.Parent?.FullName ?? string.Empty, "Glamourer", "designs");
 
     public const string BaseFolder = Folder + "/Charaktere";
 
@@ -184,7 +189,13 @@ internal sealed class DesignBuilder
         design["Materials"] = new JObject();
     }
 
-    public (Guid? Id, string? Error) Create(string name, IReadOnlyList<DesignItem> items, IReadOnlyList<WardrobeMod> mods, Guid? baseLook = null)
+    public static readonly byte[] GearSlots = { 3, 4, 5, 7, 8, 9, 10, 11, 12, 14 };
+
+    public static ulong NothingItem(byte slot) => uint.MaxValue - 128u - (slot == 14 ? 12u : slot);
+
+    public static bool IsNothing(ulong itemId) => itemId >= uint.MaxValue - 1024u;
+
+    public (Guid? Id, string? Error) Create(string name, IReadOnlyList<DesignItem> items, IReadOnlyList<WardrobeMod> mods, Guid? baseLook = null, IReadOnlyList<WardrobeMod>? disable = null, bool fillEmpty = false)
     {
         try
         {
@@ -234,6 +245,34 @@ internal sealed class DesignBuilder
                 };
             }
 
+            if (fillEmpty)
+            {
+                foreach (var slot in GearSlots)
+                {
+                    if (items.Any(i => i.Slot == slot))
+                    {
+                        continue;
+                    }
+
+                    var key = WardrobeService.Slots.FirstOrDefault(s => s.Slot == slot).Key;
+                    if (key == null)
+                    {
+                        continue;
+                    }
+
+                    equipment[key] = new JObject
+                    {
+                        ["ItemId"] = NothingItem(slot),
+                        ["Stain"] = 0,
+                        ["Stain2"] = 0,
+                        ["Crest"] = false,
+                        ["Apply"] = true,
+                        ["ApplyStain"] = true,
+                        ["ApplyCrest"] = false,
+                    };
+                }
+            }
+
             foreach (var section in new[] { "Customize", "Bonus", "Parameters" })
             {
                 if (design[section] is JObject block)
@@ -249,7 +288,21 @@ internal sealed class DesignBuilder
             }
 
             var modRoot = ModRoot();
-            design["Mods"] = new JArray(mods.Select(m => ModEntry(m, modRoot)));
+            var modEntries = new JArray(mods.Select(m => ModEntry(m, modRoot)));
+            foreach (var off in disable ?? Array.Empty<WardrobeMod>())
+            {
+                modEntries.Add(new JObject
+                {
+                    ["Name"] = off.Name,
+                    ["Directory"] = off.Directory,
+                    ["Version"] = 1,
+                    ["State"] = "Disabled",
+                    ["Priority"] = off.Priority,
+                    ["Settings"] = new JArray(),
+                });
+            }
+
+            design["Mods"] = modEntries;
             if (baseLook is { } link)
             {
                 design["Links"] = new JObject
@@ -325,6 +378,24 @@ internal sealed class DesignBuilder
         }
         catch (Exception)
         {
+            return null;
+        }
+    }
+
+    internal JObject ModJson(WardrobeMod mod) => ModEntry(mod, ModRoot());
+
+    public Guid? AddRaw(JObject json, string fullPath)
+    {
+        try
+        {
+            json["Identifier"] = Guid.NewGuid().ToString();
+            json["LastEdit"] = DateTimeOffset.UtcNow.ToString("O");
+            var ec = new Glamourer.Api.IpcSubscribers.AddDesign(pi).Invoke(json.ToString(Newtonsoft.Json.Formatting.None), fullPath, out var created);
+            return ec == Glamourer.Api.Enums.GlamourerApiEc.Success ? created : null;
+        }
+        catch (Exception ex)
+        {
+            log.Warning(ex, "[KitC4T] Design konnte nicht gespeichert werden.");
             return null;
         }
     }
